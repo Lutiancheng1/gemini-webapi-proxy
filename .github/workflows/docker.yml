@@ -85,6 +85,7 @@ jobs:
           echo "staging=${staging}"
 
       - name: Build & push (per-platform, no user tags)
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -94,18 +95,8 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-          # The default attest=type=provenance,mode=max would attach
-          # a separate attestation manifest per image, which then
-          # shows up in the per-platform staging tag's manifest
-          # list as an `architecture: unknown, os: unknown` entry
-          # (no platform descriptor).  When `imagetools create`
-          # merges the per-platform stagings into a single
-          # multi-arch manifest list, that unknown-platform entry
-          # survives and confuses `docker pull` for arm64.
-          # Disabling the attestation makes the per-platform
-          # staging tag a clean two-entry manifest list: the
-          # platform-specific image + its config.
           provenance: false
+          sbom: false
 
   merge:
     name: Merge multi-arch manifest
@@ -136,7 +127,6 @@ jobs:
 
       - name: Build manifest list and apply user tags
         env:
-          DOCKER_CLI_EXPERIMENTAL: enabled
           TAGS: ${{ steps.meta.outputs.tags }}
         run: |
           set -euo pipefail
@@ -144,53 +134,26 @@ jobs:
           image_lower=$(echo "${{ env.IMAGE_NAME }}" | tr '[:upper:]' '[:lower:]')
           image_repo="${{ env.REGISTRY }}/${image_lower}"
 
-          # Per-platform images (staging tags) were pushed by the
-          # build matrix.  Each staging tag is a small manifest
-          # list with one platform entry + an "unknown" 565-byte
-          # attestation from buildx.  We can't pass them straight
-          # to `imagetools create` because the unknown entry would
-          # leak into the user-facing manifest list and break
-          # `docker pull` for arm64.
-          #
-          # Instead, pull the per-platform image **digest** for
-          # each platform (which the registry resolves for us)
-          # and feed those digests to `imagetools create`.  The
-          # digest points at the actual image, not the
-          # attestation.
-          for plat in linux/amd64 linux/arm64; do
-            plat_dash=$(echo "$plat" | tr '/' '-')
-            staging="${image_repo}:${version}-${plat_dash}"
-            # Extract the manifest digest for the platform we
-            # built.  `docker buildx imagetools inspect` would also
-            # work, but the registry's manifest endpoint is
-            # simpler.
-            digest=$(curl -fsSL \
-              -H "Accept: application/vnd.oci.image.index.v1+json" \
-              "https://${image_repo/\//\/}/v2/${image_repo#*/}/manifests/${staging}" \
-              | python3 -c "import json,sys; d=json.load(sys.stdin); m=[x for x in d['manifests'] if x['platform']['architecture']=='$plat'.split('/')[0] and x['platform']['os']=='linux']; print(m[0]['digest'])")
-            echo "Platform $plat -> digest $digest (from $staging)"
-            # Stash digests in env vars for the next step.
-            if [ "$plat" = "linux/amd64" ]; then
-              echo "DIGEST_AMD64=$digest" >> "$GITHUB_ENV"
-            else
-              echo "DIGEST_ARM64=$digest" >> "$GITHUB_ENV"
-            fi
-          done
+          amd64_staging="${image_repo}:${version}-linux-amd64"
+          arm64_staging="${image_repo}:${version}-linux-arm64"
 
-          # Apply every user-facing tag from metadata-action to the
-          # combined multi-arch manifest list.
+          DIGEST_AMD64=$(docker buildx imagetools inspect "$amd64_staging" --format '{{.Manifest.Digest}}')
+          DIGEST_ARM64=$(docker buildx imagetools inspect "$arm64_staging" --format '{{.Manifest.Digest}}')
+          echo "linux/amd64 -> ${DIGEST_AMD64}"
+          echo "linux/arm64 -> ${DIGEST_ARM64}"
+
+          TAG_ARGS=()
           while IFS= read -r tag; do
             [ -z "$tag" ] && continue
-            echo "Creating manifest list $tag"
-            docker buildx imagetools create \
-              "${image_repo}@${DIGEST_AMD64}" \
-              "${image_repo}@${DIGEST_ARM64}" \
-              --tag "$tag" \
-              --platform linux/amd64,linux/arm64
+            TAG_ARGS+=(--tag "$tag")
           done <<< "$TAGS"
 
-          # Drop the per-platform staging tags.
-          for plat in linux/amd64 linux/arm64; do
-            plat_dash=$(echo "$plat" | tr '/' '-')
-            docker buildx imagetools rm -f "${image_repo}:${version}-${plat_dash}" || true
-          done
+          docker buildx imagetools create \
+            "${TAG_ARGS[@]}" \
+            "${image_repo}@${DIGEST_AMD64}" \
+            "${image_repo}@${DIGEST_ARM64}"
+
+          # Verify the first resulting tag exposes both platforms.
+          first_tag=$(echo "$TAGS" | head -n 1)
+          echo "Inspecting merged manifest: ${first_tag}"
+          docker buildx imagetools inspect "$first_tag"
