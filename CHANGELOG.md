@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-12-18
+
+### Fixed
+- **CI (ruff 0.17+)**: Scoped `ruff check` and `ruff format --check` to `src`, `tests`, and `scripts` (and added `extend-exclude = ["*.md"]` in `pyproject.toml`) so Markdown docs no longer break formatting checks.
+- **Multi-arch Docker manifest merge**: Replaced the broken registry `curl` script in `.github/workflows/docker.yml` with standard `docker buildx imagetools inspect` + `docker buildx imagetools create` (`provenance: false`, `sbom: false`) so `linux/amd64` + `linux/arm64` manifests merge cleanly for versioned tags (`:0.2.1`, `:0.2`, `:latest`).
+- **GitHub Release artifacts**: Updated `.github/workflows/release.yml` to build `.whl` and `.tar.gz` artifacts and attach them directly to GitHub Releases without failing on the retired PyPI upload job.
+
 ## [0.2.0] - 2026-12-18
 
 ### Added
