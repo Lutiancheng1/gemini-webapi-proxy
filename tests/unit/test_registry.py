@@ -308,5 +308,88 @@ def test_image_aliases_present_after_load_file(tmp_path) -> None:
     assert "gemini-2.5-pro-image" in items
 
 
+def test_gemini4_models_and_legacy_alias_routing() -> None:
+    """Gemini 4 models (auto / hydrogen / neon) resolve both new and legacy client names."""
+    r = ModelRegistry()
+    r.sync_from_client(
+        [
+            ModelDescriptor(
+                name="gemini-auto",
+                display_name="Auto",
+                description="Auto routing",
+                aliases=["auto", "8c46e95b1a07cecc"],
+            ),
+            ModelDescriptor(
+                name="gemini-hydrogen",
+                display_name="4 Hydrogen",
+                description="4 Hydrogen",
+                aliases=["4-hydrogen", "gemini-4-hydrogen"],
+            ),
+            ModelDescriptor(
+                name="gemini-neon",
+                display_name="4 Neon",
+                description="4 Neon",
+                aliases=["4-neon", "gemini-4-neon"],
+            ),
+        ]
+    )
+    # Legacy names transparently route to Gemini 4 backends
+    assert r.resolve_id("gemini-3-flash") == "gemini-hydrogen"
+    assert r.resolve_id("gemini-4-flash") == "gemini-hydrogen"
+    assert r.resolve_id("gemini-3-pro") == "gemini-neon"
+    assert r.resolve_id("gemini-4-pro") == "gemini-neon"
+    assert r.resolve_id("auto") == "gemini-auto"
+
+    # Stable image aliases route to live Gemini 4 runtime objects
+    flash_rt = r.resolve_runtime("gemini-2.5-flash-image")
+    pro_rt = r.resolve_runtime("gemini-2.5-pro-image")
+    assert getattr(flash_rt, "model_name", flash_rt) == "gemini-hydrogen"
+    assert getattr(pro_rt, "model_name", pro_rt) == "gemini-neon"
+
+    # Curated /models list contains the live Gemini 4 models + 2 stable image aliases
+    ids = {m["id"] for m in r.list_openai_models()}
+    assert ids == {
+        "gemini-auto",
+        "gemini-hydrogen",
+        "gemini-neon",
+        "gemini-2.5-flash-image",
+        "gemini-2.5-pro-image",
+    }
+
+
+def test_sync_prunes_stale_previous_generation_models(tmp_path) -> None:
+    """Syncing Gemini 4 live models prunes stale cached Gemini 3 entries from disk."""
+    import json
+
+    reg_file = tmp_path / "reg.json"
+    reg_file.write_text(
+        json.dumps(
+            {
+                "updated_at": 0,
+                "models": [
+                    {
+                        "id": "gemini-3-flash",
+                        "display_name": "Flash",
+                        "description": "",
+                        "kind": "chat",
+                        "chat_ok": True,
+                        "image_ok": False,
+                        "probed_at": 0,
+                        "aliases": [],
+                    }
+                ],
+            }
+        )
+    )
+    r = ModelRegistry()
+    r.load_file(reg_file)
+    r.sync_from_client([_mk("gemini-hydrogen", "4 Hydrogen", "4 Hydrogen")])
+    ids = {m["id"] for m in r.list_openai_models()}
+    assert "gemini-hydrogen" in ids
+    assert "gemini-3-flash" not in ids
+    # Legacy callers still route to gemini-hydrogen
+    assert r.resolve_id("gemini-3-flash") == "gemini-hydrogen"
+
+
 def _mk(name: str, display: str, desc: str) -> ModelDescriptor:
     return ModelDescriptor(name=name, display_name=display, description=desc)

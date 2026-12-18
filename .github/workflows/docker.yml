@@ -8,6 +8,7 @@ on:
     paths:
       - "Dockerfile"
       - ".dockerignore"
+      - "package.json"
       - "pyproject.toml"
       - "src/**"
       - "uv.lock"

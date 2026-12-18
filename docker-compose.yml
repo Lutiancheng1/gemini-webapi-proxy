@@ -4,22 +4,28 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-      network: host          # build needs the host's network to reach apt + pip mirrors
+      network: host          # build needs the host's network to reach apt + pip + npm mirrors
       args:
         GOP_BUILD_HTTP_PROXY: ${GOP_BUILD_HTTP_PROXY:-http://127.0.0.1:7897}
     container_name: gemini-webapi-proxy
     network_mode: host      # runtime: share the host's loopback so host.docker.internal isn't needed
+    shm_size: "1gb"         # BotGuard sidecar runs Chromium inside the container
     env_file:
       - path: .env
         required: false
       - path: data/runtime.env
         required: false
     environment:
-      GOP_PORT: "4982"
+      GOP_PORT: ${GOP_PORT:-4982}
       GOP_COOKIE_SOURCE: "env"
+      GOP_AUTH_USER: ${GOP_AUTH_USER:-0}
+      GOP_REFRESH_INTERVAL: ${GOP_REFRESH_INTERVAL:-1440}
+      GOP_ENABLE_STREAM: ${GOP_ENABLE_STREAM:-true}
+      GOP_VERIFY_SSL: ${GOP_VERIFY_SSL:-true}
       GOP_PROBE_ON_START: "false"
       GOP_LOG_FORMAT: "json"
       GOP_HTTP_PROXY: ${GOP_HTTP_PROXY:-http://127.0.0.1:7897}
+      GEMINI_BOTGUARD_HEADLESS: ${GEMINI_BOTGUARD_HEADLESS:-auto}
     volumes:
       - ./data:/app/data
     restart: unless-stopped
@@ -32,4 +38,4 @@ services:
       interval: 30s
       timeout: 8s
       retries: 3
-      start_period: 90s
+      start_period: 120s

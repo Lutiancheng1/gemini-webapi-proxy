@@ -1,34 +1,9 @@
-# Build the proxy in two stages so the runtime image stays small.
+# Multi-stage image: Node 22 runtime (for BotGuard sidecar) + Python 3.12 + Chromium.
 
 ARG GOP_BUILD_HTTP_PROXY=""
 
-# ---- Builder stage: pre-build the wheel so we can install it via
-#      pip (handles dependencies properly).  No project code is
-#      COPYed from the host here — instead we COPY from the host
-#      into a later stage that *only* runs on cache miss, so a
-#      code change always invalidates the build.
+FROM node:22-bookworm-slim AS node-runtime
 
-FROM python:3.12-bookworm AS builder
-
-ARG GOP_BUILD_HTTP_PROXY
-
-ENV PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    HTTP_PROXY=${GOP_BUILD_HTTP_PROXY} \
-    HTTPS_PROXY=${GOP_BUILD_HTTP_PROXY} \
-    http_proxy=${GOP_BUILD_HTTP_PROXY} \
-    https_proxy=${GOP_BUILD_HTTP_PROXY} \
-    ALL_PROXY=${GOP_BUILD_HTTP_PROXY} \
-    all_proxy=${GOP_BUILD_HTTP_PROXY}
-
-WORKDIR /build
-# Build deps only (hatchling + pip).  The actual project source is
-# injected in the runtime stage below so code changes always bust
-# the cache.
-COPY pyproject.toml ./
-RUN python -m pip install --upgrade pip build hatchling
-
-# ---- Runtime image ----
 FROM python:3.12-bookworm
 
 ARG GOP_BUILD_HTTP_PROXY
@@ -40,20 +15,33 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     GOP_PROBE_ON_START=false \
     GOP_LOG_FORMAT=json \
     GOP_LOG_LEVEL=INFO \
+    GOP_ENABLE_STREAM=true \
+    GOP_REFRESH_INTERVAL=1440 \
+    GEMINI_BOTGUARD_NODE_PATH=/app/node_modules \
+    GEMINI_BOTGUARD_CHROME=/usr/local/bin/chromium \
+    GEMINI_BOTGUARD_HEADLESS=auto \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     HTTP_PROXY=${GOP_BUILD_HTTP_PROXY} \
     HTTPS_PROXY=${GOP_BUILD_HTTP_PROXY} \
     http_proxy=${GOP_BUILD_HTTP_PROXY} \
-    https_proxy=${GOP_BUILD_HTTP_PROXY}
+    https_proxy=${GOP_BUILD_HTTP_PROXY} \
+    ALL_PROXY=${GOP_BUILD_HTTP_PROXY} \
+    all_proxy=${GOP_BUILD_HTTP_PROXY}
 
-# We need Chromium for the image-download fallback chain.
-# Wrap apt-get in a 3-attempt retry to survive transient 503s from
-# deb.debian.org (GitHub Actions runners occasionally see
-# "upstream connect error or disconnect/reset before headers" —
-# see commit ac15a0f for the failure mode this defends against).
+# Copy Node.js + npm from the official Node 22 bookworm stage (for gemini-webapi's
+# BotGuard sidecar required by Gemini Web's processSession transport).
+COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+COPY --from=node-runtime /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
+    ln -sf /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+
+# System deps for Chromium, git (for pinned git pip deps), and optional xvfb.
 RUN for i in 1 2 3; do \
       apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
+        git \
         tini \
+        xvfb \
         libnss3 \
         libnspr4 \
         libatk1.0-0 \
@@ -73,41 +61,43 @@ RUN for i in 1 2 3; do \
       echo "apt-get failed (attempt $i), retrying in $((i*5))s..."; sleep $((i*5)); \
     done
 
-# Install the *-runtime* deps from pyproject.toml directly.  This
-# avoids the stale-wheel problem of building a wheel from a cached
-# source tree in a separate layer.
+WORKDIR /app
+
+# Install Node BotGuard sidecar dependency (playwright-core).
+COPY package.json package-lock.json* ./
+RUN npm install --omit=dev --no-audit --no-fund
+
+# Install Python runtime dependencies from pyproject.toml.
 COPY pyproject.toml README.md README.zh.md LICENSE NOTICE CHANGELOG.md ./
-RUN python -m pip install --no-cache-dir hatchling && \
+RUN python -m pip install --no-cache-dir --upgrade pip hatchling && \
     python -m pip install --no-cache-dir \
         "fastapi>=0.115" \
         "uvicorn[standard]>=0.32" \
-        "pydantic>=2.5" \
+        "pydantic>=2.10" \
         "pydantic-settings>=2.1" \
         "httpx>=0.27" \
-        "curl-cffi>=0.7" \
+        "curl-cffi>=0.17.1" \
         "playwright>=1.49" \
-        "gemini-webapi>=2.0" \
+        "gemini-webapi @ git+https://github.com/luuquangvu/Gemini-API.git@a45e0357bce64dd83822b0ca78d15fb818a33557" \
         "python-dotenv>=1.0"
 
-# Install Playwright's Chromium browser binary.
-ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-RUN python -m pip install --no-cache-dir playwright && \
-    playwright install chromium
+# Install Playwright Chromium once and symlink it to /usr/local/bin/chromium so
+# both the BotGuard sidecar and the fallback image downloader share one browser.
+RUN playwright install chromium && \
+    CHROME_BIN="$(find /ms-playwright -type f \( -name chrome -o -name headless_shell \) | grep -E '/chrome$' | head -n 1)" && \
+    if [ -n "${CHROME_BIN}" ]; then ln -sf "${CHROME_BIN}" /usr/local/bin/chromium; fi
 
-# Install the actual project source LAST so any change to src/ forces
-# a re-install of the package without any wheel caching.
+# Install project source LAST so edits to src/ always invalidate only this layer.
 COPY src ./src
-RUN python -m pip install --no-cache-dir -e . && \
+RUN python -m pip install --no-cache-dir --no-deps -e . && \
     rm -rf /build /tmp/*.whl
 
-# Persistent data directory.
 RUN mkdir -p /app/data
-WORKDIR /app
 VOLUME ["/app/data"]
 
 EXPOSE 4982
 
-HEALTHCHECK --interval=30s --timeout=8s --start-period=90s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=8s --start-period=120s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4982/health', timeout=5)"
 
 ENTRYPOINT ["/usr/bin/tini", "--"]

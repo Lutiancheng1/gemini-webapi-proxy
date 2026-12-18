@@ -8,7 +8,7 @@ from gemini_webapi_proxy.config import Settings
 
 async def probe_all_models(settings: Settings) -> None:
     client = await get_client(settings)
-    models = client.list_models() or []
+    models = client.raw_models()
     registry.sync_from_client(models)
 
     async def probe_one(model_name: str, kind: str) -> None:
@@ -18,7 +18,11 @@ async def probe_all_models(settings: Settings) -> None:
         if kind != "image":
             try:
                 out = await asyncio.wait_for(
-                    client.generate_content("Reply with exactly: PONG", model=runtime),
+                    client.generate_content(
+                        "Reply with exactly: PONG",
+                        model=runtime,
+                        temporary=True,
+                    ),
                     timeout=90,
                 )
                 chat_ok = "PONG" in (out.text or "").upper()
@@ -31,6 +35,7 @@ async def probe_all_models(settings: Settings) -> None:
                     client.generate_content(
                         "Generate an image of a solid red circle on white background.",
                         model=runtime,
+                        tool="image",
                     ),
                     timeout=settings.image_timeout,
                 )
@@ -46,4 +51,4 @@ async def probe_all_models(settings: Settings) -> None:
         tasks.append(probe_one(entry.id, entry.kind))
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
-    registry.save_file()
+    registry.save_file(settings.registry_path)

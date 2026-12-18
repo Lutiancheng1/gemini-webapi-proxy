@@ -74,34 +74,28 @@ client — without copy-pasting prompts into the web UI.
 
 ## ✨ Features
 
-- 🪄 **Drop-in OpenAI API** — point any OpenAI client (Python SDK, OpenAI CLI, ChatBox, NextChat, LobeChat, Outsider Studio, …) at `http://localhost:4982/openai`
-- 💬 **Chat completions** — non-streaming JSON, multi-turn, reference images
-- 🖼 **Image generation** — base64 output only (no CDN URL leakage), text-to-image + reference-image-to-image
-- 🍪 **Pluggable cookie sources** — desktop browser (Safari/Chrome/…), env vars, Netscape cookie file
-- 🐳 **One-command Docker** — `docker compose up -d`, auto-restart, host network bridge for the local proxy
-- 🔌 **Multi-fallback image download** — Playwright Chromium → httpx → curl_cffi → library save
-- 🛡 **Upstream refusal detection** — Gemini "I cannot fulfill…" answers mapped to HTTP 403, not 200
-- 🛠 **Optional API key** — `GOP_API_KEY=...` enables Bearer auth; empty = off (local-only default)
-- 📋 **Curated model list** — advertises a small fixed set of `gemini-3-*` chat and `gemini-2.5-*-image` aliases via `/openai/v1/models`
+- **Drop-in OpenAI API** — point any OpenAI client (Python SDK, OpenAI CLI, ChatBox, NextChat, LobeChat, Outsider Studio, …) at `http://localhost:4982/openai`
+- **Gemini 4 & streaming chat completions** — supports both SSE streaming (`stream=true`) and non-streaming JSON, `reasoning_effort` (`low`/`medium`/`high`) with `reasoning_content`, multi-turn, temporary mode, and reference images
+- **Native image generation** — uses Gemini's native `tool="image"` + aspect ratio mapping (`size` -> `1:1`/`16:9`/`9:16`/`4:3`/`3:4`), returning base64 only (no CDN URL leakage)
+- **Full Cookie header & hot reload** — desktop browser (Firefox/Safari/Chrome/…), full `GOP_GEMINI_COOKIES_RAW` env var, Netscape/header file, multi-account `GOP_AUTH_USER`, and zero-downtime `POST /admin/cookies` reload
+- **One-command Docker** — Node 22 + Python 3.12 + shared Chromium (`processSession` BotGuard sidecar ready), `docker compose up -d`
+- **Multi-fallback image download** — library save (domain-isolated) -> httpx -> Playwright Chromium
+- **Accurate error mapping** — upstream refusals mapped to HTTP 403, quota/rate limits to HTTP 429, auth errors to HTTP 401
+- **Optional API key & CORS** — `GOP_API_KEY=...` enables Bearer auth; `GOP_CORS_ORIGINS` configures CORS
+- **Dynamic Gemini 4 model registry** — discovers `gemini-auto`, `gemini-hydrogen`, `gemini-neon`, `gemini-carbon`, while keeping legacy aliases (`gemini-3-flash`, `gemini-3-pro`, `gemini-2.5-*-image`) working transparently
 
 ## 🚀 Quick Start
 
-You need either:
+You need:
 
-- **A logged-in Gemini Web session** in Safari/Chrome on macOS or Linux, **or**
-- A `__Secure-1PSID` / `__Secure-1PSIDTS` pair from `gemini.google.com`, **or**
-- A Netscape-format `cookies.txt` exported from a browser.
+- **Node.js 18+** (for `playwright-core` BotGuard sidecar used by Gemini Web's `processSession` transport) and **Python 3.11+**, plus one of:
+- **A full `Cookie` request header** copied from a signed-in `gemini.google.com` session (`GOP_GEMINI_COOKIES_RAW`), **or**
+- **A logged-in desktop browser session** (Firefox / Safari / Chrome), **or**
+- A Netscape `cookies.txt` / raw Cookie header file.
 
 Pick one install path:
 
-### Option A: `pip` (PyPI)
-
-```bash
-pip install "gemini-webapi-proxy[browser-cookie]"
-gemini-webapi-proxy            # starts on :4982
-```
-
-### Option B: From source
+### Option A: From source
 
 ```bash
 git clone https://github.com/Lutiancheng1/gemini-webapi-proxy
@@ -109,6 +103,7 @@ cd gemini-webapi-proxy
 python3 -m venv .venv
 .venv/bin/pip install -e ".[browser-cookie,dev]"
 .venv/bin/playwright install chromium
+npm install --omit=dev
 ./start.sh
 ```
 
@@ -144,14 +139,17 @@ client = OpenAI(
 )
 
 resp = client.chat.completions.create(
-    model="gemini-3-flash",
+    model="gemini-hydrogen",  # or legacy alias "gemini-3-flash"
     messages=[{"role": "user", "content": "Reply with exactly: pong"}],
+    stream=False,             # stream=True is also supported (SSE)
 )
 print(resp.choices[0].message.content)
 ```
 
-Curated chat models: `gemini-3-flash`, `gemini-3-pro`. See what your
-deployment advertises with:
+Live Gemini 4 models (such as `gemini-auto`, `gemini-hydrogen`, `gemini-neon`,
+`gemini-carbon`) are discovered automatically, while legacy aliases (`gemini-3-flash`,
+`gemini-3-pro`, `gemini-2.5-flash-image`, `gemini-2.5-pro-image`) stay mapped.
+Inspect what your deployment advertises with:
 
 ```bash
 curl -sS http://localhost:4982/openai/v1/models | python3 -m json.tool
@@ -210,11 +208,13 @@ are kept as legacy aliases for compatibility.
 | `GOP_API_KEY` | _(empty)_ | when set, require `Authorization: Bearer <key>` |
 | `GOP_COOKIE_SOURCE` | `browser` | `browser` / `env` / `file` |
 | `GOP_BROWSER` | `auto` | preferred browser: `auto` / `safari` / `chrome` / `edge` / `brave` / `chromium` |
-| `GOP_COOKIE_FILE` | _(empty)_ | path to a Netscape-format cookies.txt |
-| `GOP_GEMINI_1PSID` | _(empty)_ | `__Secure-1PSID` value (env / file modes) |
-| `GOP_GEMINI_1PSIDTS` | _(empty)_ | `__Secure-1PSIDTS` value |
-| `GOP_GEMINI_COOKIES_RAW` | _(empty)_ | `k1=v1; k2=v2` form |
+| `GOP_COOKIE_FILE` | _(empty)_ | path to a Netscape `cookies.txt` or raw Cookie header file |
+| `GOP_GEMINI_COOKIES_RAW` | _(empty)_ | full `Cookie` request header (recommended; auto-extracts `1PSID`/`1PSIDTS`) |
+| `GOP_AUTH_USER` | `0` | Google multi-account slot (`/u/0/`, `/u/5/`, …) |
+| `GOP_REFRESH_INTERVAL` | `1440` | background cookie rotation interval in minutes (`0` disables) |
 | `GOP_HTTP_PROXY` | _(empty)_ | local HTTP proxy (`http://127.0.0.1:7897`) |
+| `GOP_VERIFY_SSL` | `true` | set `false` for local MITM proxies with custom CA certs |
+| `GOP_ENABLE_STREAM` | `true` | enable SSE streaming (`stream=true`) on chat completions |
 | `GOP_CHAT_TIMEOUT` | `180` | seconds |
 | `GOP_IMAGE_TIMEOUT` | `300` | seconds |
 | `GOP_INIT_TIMEOUT` | `120` | seconds |
@@ -276,11 +276,10 @@ b64 response).
 
 ## 🛣 Roadmap
 
-- [ ] **Streaming chat completions** (SSE) — currently `stream=true` returns 400
+- [x] **Streaming chat completions** (SSE) — shipped in `v0.2.0`
+- [x] **Hot cookie reload (`POST /admin/cookies`)** — shipped in `v0.2.0`
 - [ ] **Pluggable Gemini backends** — official Gemini API, third-party proxies
-- [ ] **More cookie sources** — Playwright storage state export, Firefox via `browser-cookie3`
 - [ ] **Per-model rate limits** — token-bucket per model id
-- [ ] **Hot-reload of model registry** — watch `data/model_registry.json`
 - [ ] **Prometheus `/metrics` endpoint**
 
 ## 🧪 Development

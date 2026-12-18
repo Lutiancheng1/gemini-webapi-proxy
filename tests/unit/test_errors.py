@@ -115,3 +115,26 @@ def test_refusal_response_includes_reauth_hint() -> None:
     body = _json.loads(resp.body)
     assert "Safari" in body["error"]["message"]
     assert "sync" in body["error"]["message"].lower()
+
+
+def test_map_api_error_upstream_rate_limits_and_invalid_model() -> None:
+    """UsageLimitExceededError / TemporarilyBlockedError -> 429; ModelInvalidError -> 400."""
+    import asyncio
+
+    from gemini_webapi.exceptions import (
+        ModelInvalidError,
+        TemporarilyBlockedError,
+        UsageLimitExceededError,
+    )
+
+    reset_settings_cache()
+    s = Settings()
+
+    r429_a = asyncio.run(map_api_error(UsageLimitExceededError("Quota exceeded"), s))
+    assert r429_a.status_code == 429
+
+    r429_b = asyncio.run(map_api_error(TemporarilyBlockedError("429 blocked"), s))
+    assert r429_b.status_code == 429
+
+    r400 = asyncio.run(map_api_error(ModelInvalidError("Unknown model"), s))
+    assert r400.status_code == 400

@@ -24,7 +24,7 @@ from gemini_webapi_proxy.utils.cookies import parse_cookie_string
 
 # ---- Project paths --------------------------------------------------------
 PACKAGE_ROOT = Path(__file__).resolve().parent
-PROJECT_ROOT = PACKAGE_ROOT.parent
+PROJECT_ROOT = PACKAGE_ROOT.parent.parent
 DEFAULT_DATA_DIR = PROJECT_ROOT / "data"
 DEFAULT_REGISTRY_FILE = "model_registry.json"
 
@@ -66,15 +66,23 @@ class Settings(BaseSettings):
 
     # -- Cookie source ----------------------------------------------------
     cookie_source: Literal["browser", "env", "file"] = "browser"
-    browser: str = "auto"  # auto / safari / chrome / edge / brave / chromium
-    cookie_file: Path | None = None  # Netscape-format cookie file
+    browser: str = "auto"  # auto / safari / chrome / edge / brave / chromium / firefox
+    cookie_file: Path | None = None  # Netscape-format cookie file or raw Cookie header
     gemini_1psid: str | None = None
     gemini_1psidts: str | None = None
-    gemini_cookies_raw: str = ""  # "k1=v1; k2=v2" form
+    gemini_cookies_raw: str = ""  # Full Cookie header: "k1=v1; k2=v2"
+    auth_user: int = 0  # Google multi-account slot (/u/<auth_user>/)
+    refresh_interval: int = 1440  # minutes; 0 disables background cookie rotation
 
     # -- Network ----------------------------------------------------------
     http_proxy: str | None = None
+    verify_ssl: bool = True  # set false if local proxy uses MITM / self-signed cert
     cdn_direct: bool = True  # bypass proxy for Google CDN domains
+
+    # -- BotGuard sidecar (processSession transport) ----------------------
+    botguard_node_path: str | None = None  # path to node_modules with playwright-core
+    botguard_chrome: str | None = None  # explicit Chrome/Chromium executable path
+    botguard_headless: Literal["auto", "true", "false"] = "auto"
 
     # -- Behaviour --------------------------------------------------------
     chat_timeout: float = 180.0
@@ -82,7 +90,8 @@ class Settings(BaseSettings):
     init_timeout: float = 120.0
     probe_on_start: bool = False
     probe_models: bool = True
-    enable_stream: bool = False  # not implemented yet; see roadmap
+    enable_stream: bool = True
+    default_temporary: bool = False
 
     # -- Data -------------------------------------------------------------
     data_dir: Path = DEFAULT_DATA_DIR
@@ -94,10 +103,13 @@ class Settings(BaseSettings):
     #   1. The static heuristics in registry._guess_kind (model name
     #      contains "image" / "imagen" / "nano-banana")
     #   2. Any extra model IDs listed here (comma-separated env var)
-    # Defaults to the two Gemini Web models known to support image
-    # generation in 2026-Q2: gemini-3-flash and gemini-3-pro.
+    # Gemini 4 web models support native image creation via tool="image".
     image_model_overrides: list[str] = Field(
         default_factory=lambda: [
+            "gemini-auto",
+            "gemini-hydrogen",
+            "gemini-neon",
+            "gemini-carbon",
             "gemini-3-flash",
             "gemini-3-pro",
         ]
@@ -106,12 +118,11 @@ class Settings(BaseSettings):
     # -- Downloader chain -------------------------------------------------
     downloader_chain: list[str] = Field(
         default_factory=lambda: [
-            "playwright-rpc",
-            "playwright-preview",
+            "library-save",
             "httpx-rpc",
             "httpx-preview",
-            "library-rpc",
-            "library-save",
+            "playwright-rpc",
+            "playwright-preview",
         ]
     )
     downloader_timeout: float = 120.0
@@ -144,12 +155,33 @@ class Settings(BaseSettings):
             return None
         return v
 
-    @field_validator("api_key", mode="before")
+    @field_validator("api_key", "botguard_node_path", "botguard_chrome", mode="before")
     @classmethod
-    def _empty_api_key_to_none(cls, v: Any) -> Any:
+    def _empty_optional_str_to_none(cls, v: Any) -> Any:
         if isinstance(v, str) and not v.strip():
             return None
         return v
+
+    @field_validator("auth_user", "refresh_interval")
+    @classmethod
+    def _non_negative_int(cls, v: int) -> int:
+        return max(0, v)
+
+    def resolved_botguard_node_path(self) -> str | None:
+        """Return the ``node_modules`` path containing ``playwright-core`` if known."""
+        if self.botguard_node_path:
+            return self.botguard_node_path
+        env_path = os.environ.get("GEMINI_BOTGUARD_NODE_PATH")
+        if env_path:
+            return env_path
+        for candidate in (
+            Path.cwd() / "node_modules",
+            PROJECT_ROOT / "node_modules",
+            Path("/app/node_modules"),
+        ):
+            if (candidate / "playwright-core").exists():
+                return str(candidate)
+        return None
 
 
 # ---- Backward-compat shim for unprefixed env vars -------------------------
@@ -165,6 +197,11 @@ _LEGACY_ALIASES: dict[str, str] = {
     "GEMINI_1PSID": "GOP_GEMINI_1PSID",
     "GEMINI_1PSIDTS": "GOP_GEMINI_1PSIDTS",
     "GEMINI_COOKIES": "GOP_GEMINI_COOKIES_RAW",
+    "GEMINI_AUTH_USER": "GOP_AUTH_USER",
+    "GEMINI_REFRESH_INTERVAL": "GOP_REFRESH_INTERVAL",
+    "GEMINI_BOTGUARD_NODE_PATH": "GOP_BOTGUARD_NODE_PATH",
+    "GEMINI_BOTGUARD_CHROME": "GOP_BOTGUARD_CHROME",
+    "GEMINI_BOTGUARD_HEADLESS": "GOP_BOTGUARD_HEADLESS",
     "PROBE_ON_START": "GOP_PROBE_ON_START",
     "PROBE_MODELS": "GOP_PROBE_MODELS",
 }

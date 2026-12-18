@@ -1,0 +1,8 @@
+{
+  "name": "gemini-webapi-proxy-botguard",
+  "private": true,
+  "description": "Node.js BotGuard sidecar runtime dependency (playwright-core) for gemini-webapi processSession transport.",
+  "dependencies": {
+    "playwright-core": "^1.66.0"
+  }
+}

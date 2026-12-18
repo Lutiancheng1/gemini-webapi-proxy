@@ -74,34 +74,27 @@ Gemini Web 的人用** —— 浏览器里登录就有免费每日额度,想把�
 
 ## ✨ 特性
 
-- 🪄 **即插即用 OpenAI 接口** — 把 `base_url` 指向 `http://localhost:4982/openai` 就能用,兼容 OpenAI Python SDK、`openai` CLI、ChatBox、NextChat、LobeChat、Outsider Studio 等
-- 💬 **对话补全** — 非流式 JSON,多轮,支持参考图
-- 🖼 **图像生成** — 仅返回 base64(不下发 Google CDN URL),文生图 / 参考图生图
-- 🍪 **可插拔 Cookie 来源** — 桌面浏览器(Safari/Chrome 等)、环境变量、Netscape cookie 文件
-- 🐳 **Docker 一键常驻** — `docker compose up -d`,自启,主机代理网络桥接
-- 🔌 **多通道兜底下载** — Playwright Chromium → httpx → curl_cffi → 库内 save
-- 🛡 **上游拒绝识别** — Gemini "I cannot fulfill…" 之类的回答被映射为 HTTP 403,不会伪装成 200
-- 🛠 **可选 API Key** — 设 `GOP_API_KEY=...` 开启 Bearer 鉴权;空 = 关(本地默认)
-- 📋 **精选模型列表** — 固定暴露 `gemini-3-*` 对话 + `gemini-2.5-*-image` 出图别名,通过 `/openai/v1/models` 可查
+- **即插即用 OpenAI 接口** — 把 `base_url` 指向 `http://localhost:4982/openai` 就能用，兼容 OpenAI Python SDK、`openai` CLI、ChatBox、NextChat、LobeChat、Outsider Studio 等
+- **Gemini 4 与流式对话补全** — 同时支持 SSE 流式（`stream=true`）与非流式 JSON，支持 `reasoning_effort`（`low`/`medium`/`high`）与 `reasoning_content` 思考输出、无痕会话与参考图
+- **原生图像生成** — 对接 Gemini 原生 `tool="image"` 与宽高比参数（`size` 自动映射 `1:1`/`16:9`/`9:16`/`4:3`/`3:4`），仅返回 base64（不下发 Google CDN URL）
+- **完整 Cookie Header 与热更新** — 支持桌面浏览器（Firefox/Safari/Chrome 等）、完整 `GOP_GEMINI_COOKIES_RAW` 环境变量、Netscape/单行 Cookie 文件、多账号槽位 `GOP_AUTH_USER` 以及无重启 `POST /admin/cookies` 热更新
+- **Docker 一键常驻** — 内置 Node 22 + Python 3.12 + 共享 Chromium（开箱支持 `processSession` BotGuard sidecar），`docker compose up -d`
+- **多通道兜底下载** — 域名隔离 `library-save` -> `httpx` -> Playwright Chromium
+- **精准错误映射** — 上游策略拒答映射为 HTTP 403，配额/限流映射为 HTTP 429，认证失效映射为 HTTP 401
+- **可选 API Key 与 CORS** — 设 `GOP_API_KEY=...` 开启 Bearer 鉴权；`GOP_CORS_ORIGINS` 控制跨域
+- **动态 Gemini 4 模型注册表** — 自动发现 `gemini-auto`、`gemini-hydrogen`、`gemini-neon`、`gemini-carbon`，同时保持旧别名（`gemini-3-flash`、`gemini-3-pro`、`gemini-2.5-*-image`）平滑兼容
 
 ## 🚀 快速开始
 
-你需要满足**任一**条件:
+需要准备 **Python 3.11+** 和 **Node.js 18+**（用于 Gemini Web `processSession` 传输所需的 `playwright-core` BotGuard sidecar），以及以下**任一**登录凭据：
 
-- 在 Safari/Chrome(macOS 或 Linux)上**已登录 Gemini Web**,**或**
-- 拿到 `gemini.google.com` 的 `__Secure-1PSID` / `__Secure-1PSIDTS` 一对值,**或**
-- 从浏览器导出 Netscape 格式的 `cookies.txt`。
+- 从已登录 `gemini.google.com` 的浏览器请求中复制的**完整 `Cookie` Header**（`GOP_GEMINI_COOKIES_RAW`，推荐），**或**
+- 在桌面浏览器（Firefox/Safari/Chrome）上已登录 Gemini Web，**或**
+- Netscape 格式 `cookies.txt` 或单行 Cookie 文本文件。
 
-挑一种装法:
+挑一种装法：
 
-### 方式 A:`pip`(PyPI)
-
-```bash
-pip install "gemini-webapi-proxy[browser-cookie]"
-gemini-webapi-proxy            # 监听 :4982
-```
-
-### 方式 B:从源码
+### 方式 A：从源码安装
 
 ```bash
 git clone https://github.com/Lutiancheng1/gemini-webapi-proxy
@@ -109,6 +102,7 @@ cd gemini-webapi-proxy
 python3 -m venv .venv
 .venv/bin/pip install -e ".[browser-cookie,dev]"
 .venv/bin/playwright install chromium
+npm install --omit=dev
 ./start.sh
 ```
 
@@ -143,13 +137,15 @@ client = OpenAI(
 )
 
 resp = client.chat.completions.create(
-    model="gemini-3-flash",
+    model="gemini-hydrogen",  # 也兼容旧别名 "gemini-3-flash"
     messages=[{"role": "user", "content": "Reply with exactly: pong"}],
+    stream=False,             # 也支持 stream=True (SSE)
 )
 print(resp.choices[0].message.content)
 ```
 
-精选对话模型:`gemini-3-flash`、`gemini-3-pro`。可查你的部署实际暴露了哪些:
+服务会自动发现账号可用的 Gemini 4 模型（如 `gemini-auto`、`gemini-hydrogen`、
+`gemini-neon`、`gemini-carbon`），同时保留旧别名平滑路由。查看当前暴露的模型：
 
 ```bash
 curl -sS http://localhost:4982/openai/v1/models | python3 -m json.tool
@@ -207,11 +203,13 @@ pathlib.Path("out.png").write_bytes(base64.b64decode(img.data[0].b64_json))
 | `GOP_API_KEY` | _(空)_ | 非空时校验 `Authorization: Bearer <key>` |
 | `GOP_COOKIE_SOURCE` | `browser` | `browser` / `env` / `file` |
 | `GOP_BROWSER` | `auto` | `auto` / `safari` / `chrome` / `edge` / `brave` / `chromium` |
-| `GOP_COOKIE_FILE` | _(空)_ | Netscape 格式 cookies.txt 路径 |
-| `GOP_GEMINI_1PSID` | _(空)_ | `__Secure-1PSID` 值(env / file 模式) |
-| `GOP_GEMINI_1PSIDTS` | _(空)_ | `__Secure-1PSIDTS` 值 |
-| `GOP_GEMINI_COOKIES_RAW` | _(空)_ | `k1=v1; k2=v2` 形式 |
-| `GOP_HTTP_PROXY` | _(空)_ | 本机 HTTP 代理(如 `http://127.0.0.1:7897`) |
+| `GOP_COOKIE_FILE` | _(空)_ | Netscape `cookies.txt` 或单行 Cookie Header 文件路径 |
+| `GOP_GEMINI_COOKIES_RAW` | _(空)_ | 完整 `Cookie` Header（推荐，自动提取 `1PSID`/`1PSIDTS`） |
+| `GOP_AUTH_USER` | `0` | Google 多账号槽位（`/u/0/`、`/u/5/` 等） |
+| `GOP_REFRESH_INTERVAL` | `1440` | 后台 Cookie 刷新间隔（分钟，默认 24 小时，`0` 关闭） |
+| `GOP_HTTP_PROXY` | _(空)_ | 本机 HTTP 代理（如 `http://127.0.0.1:7897`） |
+| `GOP_VERIFY_SSL` | `true` | 本机走 MITM 抓包/自定义证书代理时设为 `false` |
+| `GOP_ENABLE_STREAM` | `true` | 是否开启 SSE 流式输出（`stream=true`） |
 | `GOP_CHAT_TIMEOUT` | `180` | 秒 |
 | `GOP_IMAGE_TIMEOUT` | `300` | 秒 |
 | `GOP_INIT_TIMEOUT` | `120` | 秒 |
@@ -269,11 +267,10 @@ pathlib.Path("out.png").write_bytes(base64.b64decode(img.data[0].b64_json))
 
 ## 🛣 路线图
 
-- [ ] **流式对话补全**(SSE) —— 当前 `stream=true` 返回 400
+- [x] **流式对话补全**（SSE）—— 已在 `v0.2.0` 实现
+- [x] **Cookie 无重启热更新（`POST /admin/cookies`）** —— 已在 `v0.2.0` 实现
 - [ ] **更多 Gemini 后端** —— 官方 Gemini API、第三方代理
-- [ ] **更多 Cookie 来源** —— Playwright storage state 导出、Firefox (browser-cookie3)
 - [ ] **按模型限流** —— token-bucket per model id
-- [ ] **模型注册表热加载** —— watch `data/model_registry.json`
 - [ ] **Prometheus `/metrics` 端点**
 
 ## 🧪 开发

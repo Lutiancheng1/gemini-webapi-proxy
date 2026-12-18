@@ -61,7 +61,13 @@ def main() -> int:
     )
     p.add_argument(
         "--docker-proxy",
-        default=os.getenv("DOCKER_HTTP_PROXY", "http://host.docker.internal:7897").strip(),
+        default=os.getenv("DOCKER_HTTP_PROXY", "http://127.0.0.1:7897").strip(),
+    )
+    p.add_argument(
+        "--auth-user",
+        type=int,
+        default=int(os.getenv("GOP_AUTH_USER", os.getenv("GEMINI_AUTH_USER", "0"))),
+        help="Google multi-account slot (/u/<auth-user>/, default: 0)",
     )
     args = p.parse_args()
 
@@ -79,13 +85,14 @@ def main() -> int:
         print("No __Secure-1PSID found; log in to gemini.google.com first.", file=sys.stderr)
         return 1
 
-    # Extras are written as `k=v; k=v` so the env source can merge them back
-    # into CookieBundle.extras.  PSID/PSIDTS are NOT repeated in the raw blob
-    # to avoid double-counting.
-    extras_blob = "; ".join(
-        f"{name}={value}"
-        for name, value in extras.items()
-        if name not in {"__Secure-1PSID", "__Secure-1PSIDTS"}
+    # Write the full Cookie header so Gemini Web's Nov 2026+ RPC hardening
+    # receives every signed-in cookie (including SID/SAPISID/OSID/1PSID).
+    full_cookies = dict(extras)
+    full_cookies["__Secure-1PSID"] = psid
+    if psidts:
+        full_cookies["__Secure-1PSIDTS"] = psidts
+    full_cookie_header = "; ".join(
+        f"{name}={value}" for name, value in full_cookies.items() if name and value
     )
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -94,7 +101,8 @@ def main() -> int:
         "GOP_COOKIE_SOURCE=env",
         f"GOP_GEMINI_1PSID={_escape_env(psid)}",
         f"GOP_GEMINI_1PSIDTS={_escape_env(psidts)}",
-        f"GOP_GEMINI_COOKIES_RAW={_escape_env(extras_blob)}",
+        f"GOP_GEMINI_COOKIES_RAW={_escape_env(full_cookie_header)}",
+        f"GOP_AUTH_USER={max(0, args.auth_user)}",
         f"GOP_HTTP_PROXY={_escape_env(args.docker_proxy)}",
         "GOP_PROBE_ON_START=false",
         "GOP_PORT=4982",

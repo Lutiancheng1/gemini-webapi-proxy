@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 
 @dataclass(frozen=True)
 class CookieBundle:
-    """The minimum cookie material needed to talk to Gemini Web."""
+    """The cookie material needed to talk to Gemini Web."""
 
     psid: str
     psidts: str
@@ -32,13 +32,22 @@ class CookieBundle:
     def is_valid(self) -> bool:
         return bool(self.psid)
 
+    def to_cookie_dict(self) -> dict[str, str]:
+        """Return a merged full cookie mapping suitable for ``GeminiClient(cookies=...)``."""
+        merged = {k: v for k, v in self.extras.items() if k and v}
+        if self.psid:
+            merged["__Secure-1PSID"] = self.psid
+        if self.psidts:
+            merged["__Secure-1PSIDTS"] = self.psidts
+        return merged
+
 
 class BaseCookieSource(ABC):
     """A pluggable source of Gemini Web cookies.
 
     Subclasses set :attr:`name` (used in config / logs) and implement
     :meth:`load`.  :meth:`health_check` is optional; the default does a
-    single chat probe via the Gemini Web RPC.
+    single init probe via the Gemini Web RPC.
     """
 
     name: str = "abstract"
@@ -47,15 +56,21 @@ class BaseCookieSource(ABC):
     async def load(self) -> CookieBundle: ...
 
     async def health_check(self, bundle: CookieBundle, proxy: str | None) -> bool:
-        """Default: probe with a tiny chat request.  Override for speed."""
+        """Default: probe with a client init.  Override for speed."""
         try:
             from gemini_webapi import GeminiClient
             from gemini_webapi.constants import AccountStatus
 
-            client = GeminiClient(bundle.psid, bundle.psidts, proxy=proxy)
-            if bundle.extras:
-                client.cookies = dict(bundle.extras)
-            await client.init(timeout=60, auto_refresh=True)
+            from gemini_webapi_proxy.config import get_settings
+
+            settings = get_settings()
+            client = GeminiClient(
+                cookies=bundle.to_cookie_dict(),
+                proxy=proxy,
+                authuser=settings.auth_user,
+                verify=settings.verify_ssl,
+            )
+            await client.init(timeout=60, auto_refresh=False)
             ok = client.account_status == AccountStatus.AVAILABLE or bool(client.access_token)
             await client.close()
             return ok

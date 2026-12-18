@@ -40,12 +40,14 @@ classifiers = [
 dependencies = [
   "fastapi>=0.115",
   "uvicorn[standard]>=0.32",
-  "pydantic>=2.5",
+  "pydantic>=2.10",
   "pydantic-settings>=2.1",
   "httpx>=0.27",
-  "curl-cffi>=0.7",
+  "curl-cffi>=0.17.1",
   "playwright>=1.49",
-  "gemini-webapi>=2.0",
+  # Pinned to HanaokaYuzu/Gemini-API PR #387 (processSession + BotGuard + Gemini 4 + full Cookie header).
+  # Switch back to a PyPI version constraint once upstream merges and publishes 3.x.
+  "gemini-webapi @ git+https://github.com/luuquangvu/Gemini-API.git@a45e0357bce64dd83822b0ca78d15fb818a33557",
   "python-dotenv>=1.0",
 ]
 
@@ -77,6 +79,9 @@ gemini-webapi-proxy = "gemini_webapi_proxy.__main__:main"
 gwap = "gemini_webapi_proxy.__main__:main"
 
 # ---- Hatch configuration -------------------------------------------------
+[tool.hatch.metadata]
+allow-direct-references = true
+
 [tool.hatch.version]
 path = "src/gemini_webapi_proxy/__init__.py"
 

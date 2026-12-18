@@ -2,21 +2,30 @@
 set -euo pipefail
 BASE="${BASE:-http://localhost:4982/openai}"
 HEALTH="${HEALTH:-http://localhost:4982/health}"
+MODEL="${MODEL:-gemini-hydrogen}"
 OUT="${OUT:-/tmp/gemini-proxy-e2e-apple.png}"
 
 echo "== health =="
 curl -sS "$HEALTH" | tee /dev/stderr | grep -q ok
 
-echo "== chat =="
+echo "== models =="
+curl -sS "$BASE/v1/models" | python3 -c "import json,sys; j=json.load(sys.stdin); print([m['id'] for m in j['data']])"
+
+echo "== chat (non-stream) =="
 CHAT=$(curl -sS -m 120 -X POST "$BASE/v1/chat/completions" \
   -H "Authorization: Bearer test" -H "Content-Type: application/json" \
-  -d '{"model":"gemini-3-flash","messages":[{"role":"user","content":"Reply with exactly: pong"}],"stream":false}')
+  -d "{\"model\":\"${MODEL}\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly: pong\"}],\"stream\":false}")
 echo "$CHAT" | python3 -c "import json,sys; j=json.load(sys.stdin); assert 'error' not in j, j['error']; print(j['choices'][0]['message']['content'])"
+
+echo "== chat (stream SSE) =="
+curl -sS -N -m 120 -X POST "$BASE/v1/chat/completions" \
+  -H "Authorization: Bearer test" -H "Content-Type: application/json" \
+  -d "{\"model\":\"${MODEL}\",\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly: stream-ok\"}],\"stream\":true}" | head -n 20
 
 echo "== image =="
 curl -sS -m 300 -X POST "$BASE/v1/images/generations" \
   -H "Authorization: Bearer test" -H "Content-Type: application/json" \
-  -d '{"model":"gemini-3-flash","prompt":"a simple red apple on white background, product photo","n":1,"size":"1024x1024"}' \
+  -d "{\"model\":\"${MODEL}\",\"prompt\":\"a simple red apple on white background, product photo\",\"n\":1,\"size\":\"1024x1024\"}" \
   -o /tmp/gemini-proxy-e2e.json -w "HTTP:%{http_code}\n"
 
 python3 <<PY

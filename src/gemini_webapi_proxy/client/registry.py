@@ -46,7 +46,7 @@ def _slug(name: str) -> str:
     return re.sub(r"[^a-z0-9._-]+", "-", name.lower()).strip("-")
 
 
-# Image-capable model hints.  A model is considered image-capable if its
+# Image-capable model hints. A model is considered image-capable if its
 # name contains any of these (case-insensitive substring match).
 _IMAGE_NAME_HINTS = (
     "image",
@@ -77,8 +77,6 @@ def _guess_kind(model_name: str, description: str) -> str:
     if any(x in blob for x in TEXT_BLOCKLIST):
         return "chat"
     has_image = any(x in blob for x in _IMAGE_NAME_HINTS)
-    if has_image and "flash" in blob:
-        return "image"
     if has_image:
         return "image"
     if "thinking" in blob:
@@ -86,21 +84,75 @@ def _guess_kind(model_name: str, description: str) -> str:
     return "chat"
 
 
-def _alias_candidates(model_name: str, description: str) -> list[str]:
+def _alias_candidates(
+    model_name: str,
+    description: str,
+    upstream_aliases: list[str] | None = None,
+) -> list[str]:
     aliases: set[str] = {model_name}
+    if upstream_aliases:
+        for alias in upstream_aliases:
+            cleaned = (alias or "").strip()
+            if cleaned:
+                aliases.add(cleaned)
+
+    lowered = model_name.lower()
     blob = f"{model_name} {description}".lower()
-    if "gemini-3-flash" in model_name and "image" not in blob:
+
+    # Gemini 4 family aliases + backwards-compatible Gemini 3/2.x aliases
+    if "hydrogen" in lowered:
+        aliases.update(
+            {
+                "gemini-4-hydrogen",
+                "gemini-4-flash",
+                "4-hydrogen",
+                "hydrogen",
+                "gemini-3-flash",
+                "gemini-3-flash-preview",
+                "gemini-2.5-flash",
+                "gemini-2.0-flash",
+            }
+        )
+    if "neon" in lowered:
+        aliases.update(
+            {
+                "gemini-4-neon",
+                "gemini-4-pro",
+                "4-neon",
+                "neon",
+                "gemini-3-pro",
+                "gemini-3-pro-preview",
+                "gemini-advanced",
+            }
+        )
+    if "carbon" in lowered:
+        aliases.update(
+            {
+                "gemini-4-carbon",
+                "gemini-4-ultra",
+                "gemini-4-thinking",
+                "4-carbon",
+                "carbon",
+            }
+        )
+    if "argon" in lowered:
+        aliases.update({"gemini-4-argon", "4-argon", "argon"})
+    if lowered in {"gemini-auto", "auto"}:
+        aliases.update({"auto", "gemini-4-auto"})
+
+    # Legacy Gemini 3 / 2.x mappings (preserved when connected to older runtimes/mocks)
+    if "gemini-3-flash" in lowered and "image" not in blob:
         aliases.add("gemini-3-flash-preview")
-    if "gemini-3-pro" in model_name and "image" not in blob:
+    if "gemini-3-pro" in lowered and "image" not in blob:
         aliases.add("gemini-advanced")
         aliases.add("gemini-3-pro-preview")
     if "image" in blob:
         aliases.add(model_name.replace("_", "-"))
-        if "2.5" not in model_name:
+        if "2.5" not in lowered:
             aliases.add("gemini-2.5-flash-image")
         aliases.add("gemini-3-pro-image-preview")
         aliases.add("gemini-3.1-flash-image-preview")
-    if "2.0-flash" in blob or model_name.endswith("flash"):
+    if "2.0-flash" in blob or lowered.endswith("flash"):
         aliases.add("gemini-2.0-flash")
         aliases.add("gemini-2.5-flash")
     return sorted(aliases - {model_name})
@@ -138,120 +190,137 @@ class ModelRegistry:
         }
         path.write_text(json.dumps(payload, ensure_ascii=False, indent=2))
 
-    def sync_from_client(self, models: list[AvailableModel] | None) -> None:
+    def sync_from_client(self, models: list[Any] | None) -> None:
         if not models:
             return
         self._runtime.clear()
+        live_ids: set[str] = set()
         for m in models:
-            if not m.is_available or not (m.model_name or "").strip():
+            if not getattr(m, "is_available", False):
                 continue
-            self._runtime[m.model_name] = m
-            kind = _guess_kind(m.model_name, m.description)
-            prev = self._entries.get(m.model_name)
-            self._entries[m.model_name] = ModelEntry(
-                id=m.model_name,
-                display_name=m.display_name or m.model_name,
-                description=m.description or "",
+            model_name = (getattr(m, "model_name", "") or "").strip()
+            if not model_name:
+                continue
+            live_ids.add(model_name)
+            self._runtime[model_name] = m
+            description = getattr(m, "description", "") or ""
+            display_name = getattr(m, "display_name", "") or model_name
+            upstream_aliases = list(getattr(m, "aliases", None) or [])
+            kind = _guess_kind(model_name, description)
+            prev = self._entries.get(model_name)
+            self._entries[model_name] = ModelEntry(
+                id=model_name,
+                display_name=display_name,
+                description=description,
                 kind=prev.kind if prev else kind,
                 chat_ok=prev.chat_ok if prev else kind in {"chat", "both"},
                 image_ok=prev.image_ok if prev else kind == "image",
                 probed_at=prev.probed_at if prev else None,
-                aliases=_alias_candidates(m.model_name, m.description),
+                aliases=_alias_candidates(model_name, description, upstream_aliases),
             )
+        # Drop stale non-alias entries from a previous generation (e.g. cached
+        # gemini-3-* entries left on disk after migrating to Gemini 4).
+        stale_ids = [
+            entry_id
+            for entry_id in list(self._entries.keys())
+            if entry_id not in live_ids and entry_id not in self._IMAGE_ALIAS_IDS
+        ]
+        for entry_id in stale_ids:
+            self._entries.pop(entry_id, None)
+
         self._ensure_image_aliases()
         self._rebuild_aliases()
         self._loaded = True
 
     def _rebuild_aliases(self) -> None:
         self._alias_index.clear()
+        # Pass 1: register primary IDs first so an alias never hijacks a real model ID.
         for entry in self._entries.values():
             self._alias_index[_slug(entry.id)] = entry.id
-            # Only the legacy auto-generated aliases go into the
-            # reverse index.  Stable image aliases (gemini-2.5-*-image)
-            # record their underlying target in .aliases[] purely
-            # as documentation for resolve_runtime(); indexing them
-            # backwards would make resolve_id('gemini-3-pro') return
-            # 'gemini-2.5-pro-image' — the opposite of what the
-            # caller asked for.
+        # Pass 2: register aliases for non-image-alias entries without overwriting primary IDs.
+        for entry in self._entries.values():
+            if entry.id in self._IMAGE_ALIAS_IDS:
+                continue
             for alias in entry.aliases:
-                if entry.id in self._IMAGE_ALIAS_IDS:
-                    continue
-                self._alias_index[_slug(alias)] = entry.id
+                slug = _slug(alias)
+                if slug and slug not in self._alias_index:
+                    self._alias_index[slug] = entry.id
 
     # ---- Stable image-model aliases ----------------------------------------
     #
-    # gemini-webapi 2.0 surfaces the underlying Gemini Web frontend model
-    # names (gemini-3-flash, gemini-3-pro).  These don't tell a client
-    # *which* model is the image-generation one, and Google has been
-    # known to flip them off (`is_available=False`) without notice.
+    # Gemini Web surfaces underlying model IDs that evolve across generations
+    # (gemini-3-flash / gemini-3-pro -> gemini-hydrogen / gemini-neon /
+    # gemini-carbon / gemini-auto).
     #
-    # We publish two stable aliases — gemini-2.5-flash-image and
-    # gemini-2.5-pro-image — that clients can use to mean "the Flash /
-    # Pro image-generation model currently in use".  The internal
-    # targets (gemini-3-flash, gemini-3-pro) are chosen from whatever
-    # is currently available, so the alias stays usable even if one
-    # of the underlying models is offline.
+    # We keep two stable image aliases — gemini-2.5-flash-image and
+    # gemini-2.5-pro-image — so existing OpenAI image clients continue to work
+    # seamlessly across Gemini Web generations. Each alias resolves in priority
+    # order to whichever live runtime backend is currently available.
 
-    _IMAGE_ALIASES: tuple[tuple[str, str, str], ...] = (
-        # (alias_id, target_id, human_name)
-        ("gemini-2.5-flash-image", "gemini-3-flash", "Gemini 2.5 Flash Image (nano-banana)"),
-        # The pro image alias is kept so resolve_id() still routes
-        # 'gemini-2.5-pro-image' to 'gemini-3-pro' for clients that
-        # try it, but list_openai_models() no longer advertises it
-        # because on most accounts gemini-3-pro is currently rejected
-        # by Google's image-generation pipeline.
-        ("gemini-2.5-pro-image", "gemini-3-pro", "Gemini 2.5 Pro Image (nano-banana-pro)"),
+    _IMAGE_ALIASES: tuple[tuple[str, tuple[str, ...], str], ...] = (
+        # (alias_id, target_priority, human_name)
+        (
+            "gemini-2.5-flash-image",
+            ("gemini-hydrogen", "gemini-auto", "gemini-3-flash"),
+            "Gemini Flash Image (nano-banana)",
+        ),
+        (
+            "gemini-2.5-pro-image",
+            ("gemini-neon", "gemini-carbon", "gemini-3-pro", "gemini-hydrogen", "gemini-auto"),
+            "Gemini Pro Image (nano-banana-pro)",
+        ),
     )
 
     _IMAGE_ALIAS_IDS: frozenset[str] = frozenset(a for a, _, _ in _IMAGE_ALIASES)
 
     def _ensure_image_aliases(self) -> None:
-        """Make sure the two stable image-model aliases exist as entries.
-
-        The alias's ``kind`` and ``image_ok`` are always set so clients
-        can rely on the capability flag.  We never *override* an
-        alias's id or target — the target is fixed so chat calls
-        that ask for the alias are routed to the right backend.
-        """
-        for alias_id, target_id, human_name in self._IMAGE_ALIASES:
+        """Ensure the stable image-model aliases exist with up-to-date target lists."""
+        for alias_id, targets, human_name in self._IMAGE_ALIASES:
+            target_list = list(targets)
+            primary_target = next(
+                (t for t in target_list if t in self._runtime or t in self._entries),
+                target_list[0],
+            )
             entry = self._entries.get(alias_id)
             if entry is None:
                 self._entries[alias_id] = ModelEntry(
                     id=alias_id,
                     display_name=human_name,
                     description=(
-                        "Stable alias for the Flash-tier image-generation model. "
-                        "Routes internally to "
-                        f"{target_id} (Google's nano-banana)."
+                        "Stable alias for image generation via Gemini's native image tool. "
+                        f"Routes internally to {primary_target}."
                     ),
                     kind="image",
                     chat_ok=False,
                     image_ok=True,
                     probed_at=int(time.time()),
-                    aliases=[target_id],
+                    aliases=target_list,
                 )
             else:
-                # Keep the alias's image flag; preserve any chat_ok the
-                # user set manually.
                 entry.image_ok = True
                 entry.kind = "image" if not entry.chat_ok else "both"
-                if target_id not in entry.aliases:
-                    entry.aliases = [*entry.aliases, target_id]
+                merged = list(target_list)
+                for existing in entry.aliases:
+                    if existing not in merged:
+                        merged.append(existing)
+                entry.aliases = merged
 
-    def resolve_runtime(self, model_id: str) -> AvailableModel | str:
+    def resolve_runtime(self, model_id: str) -> Any:
         key = self.resolve_id(model_id)
         if key in self._runtime:
             return self._runtime[key]
         # Stable image aliases (gemini-2.5-flash-image, etc.) live in
-        # our registry but not in gemini-webapi's runtime.  Fall back
-        # to the first alias in the entry's alias list — that's the
-        # underlying real model id (e.g. gemini-3-flash) the alias
-        # routes to.
+        # our registry but not in gemini-webapi's runtime. Walk their
+        # target priority list to find a live AvailableModel.
         entry = self._entries.get(key)
         if entry and entry.aliases:
             for alias in entry.aliases:
                 if alias in self._runtime:
                     return self._runtime[alias]
+        # If the caller asked for a stable image alias and none of the preferred
+        # targets are present, fall back to any available runtime model.
+        if key in self._IMAGE_ALIAS_IDS and self._runtime:
+            return next(iter(self._runtime.values()))
         return key
 
     def resolve_id(self, model_id: str) -> str:
@@ -263,12 +332,8 @@ class ModelRegistry:
         if slug in self._alias_index:
             return self._alias_index[slug]
         for entry in self._entries.values():
-            # Skip stable image aliases here too — they expose
-            # .aliases = [target_id] purely for forward-resolution
-            # (gemini-2.5-pro-image -> gemini-3-pro).  Reverse-matching
-            # would make resolve_id('gemini-3-pro') return
-            # 'gemini-2.5-pro-image', which is the opposite of what
-            # the caller asked for.
+            # Skip stable image aliases — their .aliases[] list is purely for
+            # forward-resolution (gemini-2.5-pro-image -> gemini-neon/gemini-3-pro).
             if entry.id in self._IMAGE_ALIAS_IDS:
                 continue
             if model_id in entry.aliases or slug in {_slug(a) for a in entry.aliases}:
@@ -283,18 +348,21 @@ class ModelRegistry:
             entry = self._entries.get(resolved)
             if entry and (entry.image_ok or entry.kind in {"image", "both"}):
                 return resolved
+            # Under Gemini 4, any live chat model can invoke tool="image".
+            if entry and resolved in self._runtime:
+                return resolved
         for entry in self._entries.values():
             if entry.image_ok:
                 return entry.id
         for entry in self._entries.values():
             if entry.kind in {"image", "both"} or "image" in entry.id.lower():
                 return entry.id
-        for entry in self._entries.values():
-            if entry.chat_ok and "flash" in entry.id.lower():
-                return entry.id
+        for preferred in ("gemini-hydrogen", "gemini-auto", "gemini-3-flash"):
+            if preferred in self._entries:
+                return preferred
         if self._entries:
             return next(iter(self._entries.keys()))
-        return "gemini-3-flash"
+        return "gemini-hydrogen"
 
     def pick_chat_model(self, requested: str | None = None) -> str:
         if requested:
@@ -302,13 +370,17 @@ class ModelRegistry:
             entry = self._entries.get(resolved)
             if entry and entry.kind != "image":
                 return resolved
+        for preferred in ("gemini-hydrogen", "gemini-auto", "gemini-neon", "gemini-3-flash"):
+            entry = self._entries.get(preferred)
+            if entry and entry.kind != "image":
+                return entry.id
         for entry in self._entries.values():
             if entry.chat_ok and entry.kind != "image":
                 return entry.id
         for entry in self._entries.values():
             if "image" not in entry.id.lower():
                 return entry.id
-        return "gemini-3-flash"
+        return "gemini-hydrogen"
 
     def update_probe(
         self, model_id: str, *, chat_ok: bool | None = None, image_ok: bool | None = None
@@ -331,25 +403,18 @@ class ModelRegistry:
     def list_openai_models(
         self, *, image_overrides: set[str] | None = None
     ) -> list[dict[str, Any]]:
-        """Return the small curated set of entries the client can pick.
+        """Return the curated set of OpenAI-visible model entries.
 
-        We deliberately publish a *fixed* set of model ids so the
-        client can rely on a stable choice.  The proxy knows about
-        at most:
+        Includes:
+          * The two stable image aliases (``gemini-2.5-flash-image``,
+            ``gemini-2.5-pro-image``).
+          * One entry per live chat-capable backend discovered from Gemini Web
+            (e.g. ``gemini-auto``, ``gemini-hydrogen``, ``gemini-neon``,
+            ``gemini-carbon``).
 
-        * One chat entry per available chat backend (gemini-3-flash
-          plus, when present, gemini-3-pro).
-        * The two stable image aliases (``gemini-2.5-flash-image``,
-          ``gemini-2.5-pro-image``) regardless of whether the
-          underlying gemini-webapi call currently succeeds — the
-          403/error is surfaced at request time.
-
-        Auto-generated aliases (``gemini-2.0-flash``,
-        ``gemini-3-flash-preview``, ``gemini-advanced``, ...) and
-        the empty-id entry that gemini-webapi sometimes returns are
-        kept in the registry for inbound ``resolve_id`` so older
-        clients can still send them, but are NOT exposed in the
-        model list.
+        Auto-generated compatibility aliases (``gemini-3-flash``,
+        ``gemini-2.0-flash``, ``gemini-advanced``, ...) remain indexed for
+        inbound ``resolve_id()`` calls without cluttering ``GET /models``.
         """
         created = int(time.time())
         out: list[dict[str, Any]] = []
@@ -360,9 +425,7 @@ class ModelRegistry:
             if entry is not None:
                 out.append(entry.to_openai(created, image_overrides=image_overrides))
 
-        # 2. Chat entries — one per distinct chat backend that has
-        #    either been probed as chat_ok or is named chat by the
-        #    kind heuristic.  Skip entries with no chat backend.
+        # 2. Live chat backends.
         seen_chat: set[str] = set()
         for entry in self._entries.values():
             if entry.id in self._IMAGE_ALIAS_IDS:

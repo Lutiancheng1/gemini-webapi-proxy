@@ -23,6 +23,11 @@ async def image_generations(body: ImageGenerationRequest):
     refs = normalize_image_field(body.image)
     if not refs and body.extra_body:
         refs = normalize_image_field(body.extra_body.get("image"))
+    aspect_ratio = body.aspect_ratio
+    if not aspect_ratio and body.extra_body:
+        raw_ar = body.extra_body.get("aspect_ratio")
+        if isinstance(raw_ar, str) and raw_ar.strip():
+            aspect_ratio = raw_ar.strip()
     try:
         return await create_image_generation(
             settings,
@@ -31,6 +36,7 @@ async def image_generations(body: ImageGenerationRequest):
             n=body.n,
             size=body.size,
             response_format=body.response_format,
+            aspect_ratio=aspect_ratio,
             reference_images=refs or None,
         )
     except TimeoutError:

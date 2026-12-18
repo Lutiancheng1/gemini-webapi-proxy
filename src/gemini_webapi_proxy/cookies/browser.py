@@ -18,8 +18,8 @@ from gemini_webapi_proxy.config import Settings, get_settings
 from gemini_webapi_proxy.cookies.base import BaseCookieSource, CookieBundle, register_source
 from gemini_webapi_proxy.cookies.session_bootstrap import bootstrap_browser_cookie_session
 
-_BROWSERS_DARWIN = ("safari", "chrome", "edge", "brave", "chromium")
-_BROWSERS_OTHER = ("chrome", "edge", "brave", "chromium", "safari")
+_BROWSERS_DARWIN = ("firefox", "safari", "chrome", "edge", "brave", "chromium")
+_BROWSERS_OTHER = ("firefox", "chrome", "edge", "brave", "chromium", "safari")
 
 
 def _browser_order(preferred: str) -> list[str]:
@@ -32,7 +32,7 @@ def _browser_order(preferred: str) -> list[str]:
 async def _probe_chat(client: GeminiClient) -> bool:
     try:
         out = await asyncio.wait_for(
-            client.generate_content("Reply with exactly: ok", model="gemini-3-flash"),
+            client.generate_content("Reply with exactly: ok", temporary=True),
             timeout=45,
         )
         return bool((out.text or "").strip())
@@ -69,10 +69,14 @@ async def _load_from_browser_impl(settings: Settings) -> tuple[str, str, dict[st
             continue
         psidts = cookie_map.get("__Secure-1PSIDTS", "")
         bootstrap_browser_cookie_session(psid=psid)
-        client = GeminiClient(psid, psidts, proxy=settings.http_proxy)
-        client.cookies = cookie_map
+        client = GeminiClient(
+            cookies=cookie_map,
+            proxy=settings.http_proxy,
+            authuser=settings.auth_user,
+            verify=settings.verify_ssl,
+        )
         try:
-            await client.init(timeout=90, auto_refresh=True)
+            await client.init(timeout=90, auto_refresh=False)
             status = client.account_status
             if status == AccountStatus.AVAILABLE or client.access_token:
                 await client.close()
@@ -80,7 +84,9 @@ async def _load_from_browser_impl(settings: Settings) -> tuple[str, str, dict[st
             if await _probe_chat(client):
                 await client.close()
                 return psid, psidts, cookie_map
-            last_error = f"{name}: account_status={status.name}, chat probe failed"
+            last_error = (
+                f"{name}: account_status={getattr(status, 'name', status)}, chat probe failed"
+            )
         except Exception as exc:
             last_error = f"{name}: {exc}"
         finally:

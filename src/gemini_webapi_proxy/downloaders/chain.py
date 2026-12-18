@@ -43,8 +43,6 @@ def _build_chain(settings: Settings) -> list[BaseDownloader]:
             f"No downloaders could be loaded from chain {settings.downloader_chain!r}. "
             f"Available: {sorted(available)}"
         )
-    # Sort by declared priority in case the user provided an unsorted list.
-    chain.sort(key=lambda d: d.priority)
     return chain
 
 

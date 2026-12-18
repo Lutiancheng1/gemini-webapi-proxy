@@ -29,6 +29,8 @@ _DOWNLOAD_COOKIE_BLOCKLIST = frozenset(
         "1P_JAR",
         "DV",
         "__Secure-ENID",
+        "OSID",
+        "__Secure-OSID",
     }
 )
 _DOWNLOAD_COOKIE_ALLOWLIST = frozenset(
@@ -140,14 +142,14 @@ def _purge_tracking_cookies(jar: Any) -> None:
 
 def _cookie_jar(client: Any) -> dict[str, str]:
     inner = getattr(getattr(client, "client", None), "cookies", None)
-    if inner is not None:
-        _purge_tracking_cookies(inner)
-        if hasattr(inner, "get_dict"):
-            try:
-                return dict(inner.get_dict())
-            except Exception:
-                pass
-    raw = client.cookies
+    if inner is not None and hasattr(inner, "get_dict"):
+        try:
+            return dict(inner.get_dict())
+        except Exception:
+            pass
+    raw = getattr(client, "cookies", None)
+    if raw is None:
+        return {}
     if hasattr(raw, "get_dict"):
         try:
             return dict(raw.get_dict())
@@ -163,16 +165,14 @@ def _cookie_jar(client: Any) -> dict[str, str]:
 
 
 def sanitize_gemini_client_cookies(client: Any) -> dict[str, str]:
-    """Strip tracking cookies that break curl_cffi after Gemini RPC refreshes."""
-    inner = getattr(client, "client", None)
-    if inner is not None:
-        _purge_tracking_cookies(getattr(inner, "cookies", None))
-    clean = _sanitize_download_cookies(_cookie_jar(client))
-    try:
-        client.cookies = clean
-    except Exception:
-        pass
-    return clean
+    """Return a filtered cookie dict for media CDN downloads without mutating the client jar.
+
+    Gemini Web's RPC endpoints require the full signed-in cookie set (including
+    ``OSID`` / ``COMPASS``), whereas Google's media download hosts return HTTP 403
+    if Gemini-scoped cookies are forwarded. We therefore filter a copy for media
+    downloads while leaving the live client's cookie jar untouched.
+    """
+    return _sanitize_download_cookies(_cookie_jar(client))
 
 
 # ---- Session management -------------------------------------------------

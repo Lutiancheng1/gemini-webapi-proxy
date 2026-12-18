@@ -39,11 +39,11 @@ def _load_playwright_cookies(
     cookies: dict[str, str],
     settings: Settings | None = None,
 ) -> list[dict[str, Any]]:
-    if settings is not None and settings.use_browser_cookies:
+    if settings is not None and settings.cookie_source == "browser":
         try:
             import browser_cookie3
 
-            loader = getattr(browser_cookie3, settings.browser_name, browser_cookie3.safari)
+            loader = getattr(browser_cookie3, settings.browser, browser_cookie3.safari)
             raw = list(loader(domain_name="google.com"))
             out: list[dict[str, Any]] = []
             for ck in raw:
@@ -110,7 +110,13 @@ async def _ensure_context(
             _context = None
             _warmed = False
 
-        _context = await _browser.new_context()
+        context_kwargs: dict[str, Any] = {}
+        if settings is not None:
+            if not settings.verify_ssl:
+                context_kwargs["ignore_https_errors"] = True
+            if settings.http_proxy:
+                context_kwargs["proxy"] = {"server": settings.http_proxy}
+        _context = await _browser.new_context(**context_kwargs)
         if pw_cookies:
             await _context.add_cookies(pw_cookies)
 

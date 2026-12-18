@@ -33,6 +33,8 @@ class ChatCompletionRequest(BaseModel):
     stream: bool = False
     temperature: float | None = None
     max_tokens: int | None = None
+    reasoning_effort: Literal["low", "medium", "high"] | None = None
+    extra_body: dict[str, Any] | None = None
 
 
 class ChatCompletionChoice(BaseModel):
@@ -57,7 +59,8 @@ class ImageGenerationRequest(BaseModel):
     prompt: str
     n: int = 1
     size: str | None = "1024x1024"
-    response_format: Literal["url", "b64_json"] | None = "url"
+    aspect_ratio: str | None = None
+    response_format: Literal["url", "b64_json"] | None = "b64_json"
     # Studio OpenAI-compatible reference images: a data URL or http(s) URL array
     image: list[str] | str | None = None
     extra_body: dict[str, Any] | None = None
@@ -72,3 +75,16 @@ class ImageGenerationData(BaseModel):
 class ImageGenerationResponse(BaseModel):
     created: int
     data: list[ImageGenerationData]
+
+
+class UpdateCookiesRequest(BaseModel):
+    cookies: str = Field(..., min_length=1, description="Full browser Cookie header string.")
+    auth_user: int | None = Field(
+        default=None,
+        ge=0,
+        description="Optional Google multi-account slot (/u/<auth_user>/).",
+    )
+    persist: bool = Field(
+        default=True,
+        description="Write updated cookies to <GOP_DATA_DIR>/runtime.env (chmod 600).",
+    )

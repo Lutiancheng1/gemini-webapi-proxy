@@ -50,6 +50,8 @@ def test_sanitize_download_cookies() -> None:
     raw = {
         "__Secure-1PSID": "a",
         "COMPASS": "b",  # blocklist
+        "OSID": "osid_val",  # blocklist (causes 403 on lh3 CDN)
+        "__Secure-OSID": "sosid_val",  # blocklist
         "SAPISID": "c",  # allowlist
         "NID": "d",  # blocklist
         "AEC": "e",  # blocklist
@@ -58,6 +60,19 @@ def test_sanitize_download_cookies() -> None:
     }
     out = _sanitize_download_cookies(raw)
     assert out == {"__Secure-1PSID": "a", "SAPISID": "c"}
+
+
+def test_sanitize_gemini_client_cookies_does_not_mutate_client() -> None:
+    """Media download filtering must leave the live client's full RPC cookies intact."""
+    from types import SimpleNamespace
+
+    from gemini_webapi_proxy.downloaders.image_export import sanitize_gemini_client_cookies
+
+    original = {"__Secure-1PSID": "a", "OSID": "keep-for-rpc", "COMPASS": "keep-for-rpc"}
+    fake_client = SimpleNamespace(cookies=dict(original))
+    download_cookies = sanitize_gemini_client_cookies(fake_client)
+    assert download_cookies == {"__Secure-1PSID": "a"}
+    assert fake_client.cookies == original
 
 
 def test_all_five_downloaders_registered() -> None:

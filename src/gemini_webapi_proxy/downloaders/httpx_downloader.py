@@ -23,8 +23,9 @@ async def _httpx_get(
         async with httpx.AsyncClient(
             cookies=cookies,
             proxy=proxy if proxy else None,
+            verify=settings.verify_ssl,
             follow_redirects=True,
-            timeout=httpx.Timeout(120.0),
+            timeout=httpx.Timeout(settings.downloader_timeout),
             headers={
                 "User-Agent": (
                     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
