@@ -108,6 +108,7 @@ line-length = 100
 # ruff scope: whole repo (src, tests, scripts) so CI catches issues
 # in dev tooling as well as the released package.
 src = ["src", "tests", "scripts"]
+extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
 select = [

@@ -16,10 +16,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/ruff-action@v4.0.0
         with:
-          args: "check --output-format=github"
+          args: "check --output-format=github src tests scripts"
       - uses: astral-sh/ruff-action@v4.0.0
         with:
-          args: "format --check"
+          args: "format --check src tests scripts"
 
   typecheck:
     name: Type-check (mypy)
