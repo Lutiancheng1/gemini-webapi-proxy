@@ -21,6 +21,7 @@ from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from gemini_webapi_proxy.utils.cookies import parse_cookie_string
+from gemini_webapi_proxy.utils.proxy import detect_local_proxy
 
 # ---- Project paths --------------------------------------------------------
 PACKAGE_ROOT = Path(__file__).resolve().parent
@@ -118,9 +119,9 @@ class Settings(BaseSettings):
     # -- Downloader chain -------------------------------------------------
     downloader_chain: list[str] = Field(
         default_factory=lambda: [
+            "httpx-preview",
             "library-save",
             "httpx-rpc",
-            "httpx-preview",
             "playwright-rpc",
             "playwright-preview",
         ]
@@ -151,8 +152,13 @@ class Settings(BaseSettings):
     @field_validator("http_proxy", mode="before")
     @classmethod
     def _empty_string_to_none(cls, v: Any) -> Any:
-        if isinstance(v, str) and not v.strip():
-            return None
+        if isinstance(v, str):
+            cleaned = v.strip()
+            if not cleaned or cleaned.lower() in {"none", "direct", "off", "false"}:
+                return None
+            if cleaned.lower() == "auto":
+                return detect_local_proxy()
+            return cleaned
         return v
 
     @field_validator("api_key", "botguard_node_path", "botguard_chrome", mode="before")

@@ -207,7 +207,7 @@ pathlib.Path("out.png").write_bytes(base64.b64decode(img.data[0].b64_json))
 | `GOP_GEMINI_COOKIES_RAW` | _(空)_ | 完整 `Cookie` Header（推荐，自动提取 `1PSID`/`1PSIDTS`） |
 | `GOP_AUTH_USER` | `0` | Google 多账号槽位（`/u/0/`、`/u/5/` 等） |
 | `GOP_REFRESH_INTERVAL` | `1440` | 后台 Cookie 刷新间隔（分钟，默认 24 小时，`0` 关闭） |
-| `GOP_HTTP_PROXY` | _(空)_ | 本机 HTTP 代理（如 `http://127.0.0.1:7897`） |
+| `GOP_HTTP_PROXY` | _(空)_ | 填 `auto` 自动识别本机系统代理及标准 Clash (`7890`) / Clash Verge (`7897`) 等端口，也可手动填写如 `http://127.0.0.1:7890`，留空或填 `none` 为直连 |
 | `GOP_VERIFY_SSL` | `true` | 本机走 MITM 抓包/自定义证书代理时设为 `false` |
 | `GOP_ENABLE_STREAM` | `true` | 是否开启 SSE 流式输出（`stream=true`） |
 | `GOP_CHAT_TIMEOUT` | `180` | 秒 |

@@ -43,7 +43,7 @@ class CookieExpiredError(ImageExportError):
     def for_browser_mode(cls) -> CookieExpiredError:
         return cls(
             "Gemini cookies are missing or stale. Sign in to gemini.google.com in "
-            "your browser (Safari/Chrome), confirm your local proxy (e.g. 7897) "
+            "your browser (Safari/Chrome), confirm your local proxy (e.g. 7890 / 7897) "
             "is reachable, then restart the proxy. When GOP_COOKIE_SOURCE=browser, "
             "the next request will re-read cookies from your browser automatically."
         )

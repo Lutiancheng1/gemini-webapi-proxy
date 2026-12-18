@@ -6,7 +6,7 @@ services:
       dockerfile: Dockerfile
       network: host          # build needs the host's network to reach apt + pip + npm mirrors
       args:
-        GOP_BUILD_HTTP_PROXY: ${GOP_BUILD_HTTP_PROXY:-http://127.0.0.1:7897}
+        GOP_BUILD_HTTP_PROXY: ${GOP_BUILD_HTTP_PROXY:-}
     container_name: gemini-webapi-proxy
     network_mode: host      # runtime: share the host's loopback so host.docker.internal isn't needed
     shm_size: "1gb"         # BotGuard sidecar runs Chromium inside the container
@@ -24,7 +24,7 @@ services:
       GOP_VERIFY_SSL: ${GOP_VERIFY_SSL:-true}
       GOP_PROBE_ON_START: "false"
       GOP_LOG_FORMAT: "json"
-      GOP_HTTP_PROXY: ${GOP_HTTP_PROXY:-http://127.0.0.1:7897}
+      GOP_HTTP_PROXY: ${GOP_HTTP_PROXY:-auto}
       GEMINI_BOTGUARD_HEADLESS: ${GEMINI_BOTGUARD_HEADLESS:-auto}
     volumes:
       - ./data:/app/data

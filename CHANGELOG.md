@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Automatic local proxy discovery (`GOP_HTTP_PROXY=auto`)**: Added `gemini_webapi_proxy.utils.proxy.detect_local_proxy()`, which checks the active OS system proxy first and then probes standard local proxy ports (`7890` Clash / Clash for Windows / ClashX, `7897` Clash Verge Rev, `7891`, `10809`, `10808`, `6152`), falling back cleanly to direct connection (`None`) when none are active. Manual URLs (e.g. `http://127.0.0.1:7890`) and explicit `none` / `direct` remain supported.
+- **Fast `curl_cffi` preview image downloader**: Upgraded `HttpxPreviewDownloader` (now first in the default `GOP_DOWNLOADER_CHAIN`) to fetch `lh3.googleusercontent.com/gg-dl` images with Chrome TLS fingerprinting and domain-scoped `.google.com` sanitized cookies, automatically falling back from direct CDN to `GOP_HTTP_PROXY` when direct CDN access is unreachable.
+
+### Fixed
+- **Multi-account `auth_user` endpoint mismatch**: Added `apply_authuser_endpoints(authuser)` in `WebAPIClient` so non-zero Google account slots (`/u/1/`, `/u/5/`, etc.) route `Endpoint.INIT`, `BATCH_EXEC`, `USAGE_PAGE`, `GRAPHQL_USAGE`, and BotGuard through `/u/<authuser>/` instead of upstream `gemini_webapi`'s hardcoded `/app` (slot 0), preventing `W3Yyqf` signature mismatch and silent guest-model (`cf41b0e0dd7d53e5`) downgrades on `processSession`.
+- **Standardized proxy defaults**: Replaced hardcoded `7897` defaults in `.env.example`, `docker-compose.yml`, `scripts/sync_runtime_env.py`, and docs with `auto` discovery and standard `7890` examples.
+
 ## [0.2.1] - 2026-12-18
 
 ### Fixed

@@ -39,9 +39,9 @@ See [cookie-sources.md](cookie-sources.md) for exporting cookies from a browser.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `GOP_HTTP_PROXY` | _(empty)_ | Local HTTP proxy (e.g. `http://127.0.0.1:7897`). |
+| `GOP_HTTP_PROXY` | _(empty)_ | Local HTTP proxy: `auto` (auto-detects OS system proxy and standard ports such as Clash `7890`, Clash Verge `7897`, `7891`, `10809`, `10808`, `6152`), explicit URL (e.g. `http://127.0.0.1:7890`), or `none` / empty for direct connection. |
 | `GOP_VERIFY_SSL` | `true` | Set `false` when routing through a local MITM/debugging proxy with a custom CA certificate. |
-| `GOP_CDN_DIRECT` | `true` | When `true`, Google CDN domains (`googleusercontent.com`) bypass the proxy to avoid MITM 403 errors. |
+| `GOP_CDN_DIRECT` | `true` | When `true`, Google CDN downloads try direct first and automatically fall back to `GOP_HTTP_PROXY` if direct access fails. Set `false` to always route CDN downloads through `GOP_HTTP_PROXY`. |
 
 ## BotGuard sidecar (Gemini 4 `processSession`)
 

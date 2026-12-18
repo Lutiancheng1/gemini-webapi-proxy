@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import importlib
 import os
 from collections.abc import AsyncIterator
 from typing import Any
 
 from gemini_webapi import GeminiClient as _RealClient
+from gemini_webapi import constants as _webapi_constants
 from gemini_webapi.utils.decorators import running
 
 from gemini_webapi_proxy.client.base import (
@@ -56,6 +58,53 @@ def _build_cookie_payload(
     return merged or None
 
 
+_ORIG_ENDPOINT = _webapi_constants.Endpoint
+
+
+def _make_authuser_endpoint(authuser: int) -> Any:
+    """Build an Endpoint facade whose gemini.google.com paths carry ``/u/<authuser>/``.
+
+    Upstream ``gemini_webapi`` hardcodes ``Endpoint.INIT`` / ``BATCH_EXEC`` /
+    ``USAGE_PAGE`` / ``GRAPHQL_USAGE`` without ``/u/<authuser>/``. When a user
+    authenticates with a non-zero multi-account slot (e.g. ``authuser=1``),
+    fetching ``/app`` returns slot 0's ``W3Yyqf`` and ``server_token``, causing
+    ``processSession`` (which sends ``X-Goog-AuthUser: 1``) to fail signature
+    verification and silently downgrade to the guest model ``cf41b0e0dd7d53e5``.
+    """
+    if authuser <= 0:
+        return _ORIG_ENDPOINT
+
+    prefix = f"https://gemini.google.com/u/{authuser}"
+
+    class _ScopedEndpoint:
+        GOOGLE = _ORIG_ENDPOINT.GOOGLE
+        INIT = f"{prefix}/app"
+        ROTATE_COOKIES = _ORIG_ENDPOINT.ROTATE_COOKIES
+        UPLOAD = _ORIG_ENDPOINT.UPLOAD
+        SKILL_UPLOAD = _ORIG_ENDPOINT.SKILL_UPLOAD
+        BATCH_EXEC = f"{prefix}/_/BardChatUi/data/batchexecute"
+        USAGE_PAGE = f"{prefix}/usage"
+        GRAPHQL_USAGE = f"{prefix}/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeQuery"
+
+    return _ScopedEndpoint
+
+
+def apply_authuser_endpoints(authuser: int) -> None:
+    """Apply ``/u/<authuser>/`` endpoint routing across upstream gemini_webapi modules."""
+    scoped = _make_authuser_endpoint(max(0, int(authuser)))
+    for mod_name in (
+        "gemini_webapi.client",
+        "gemini_webapi.utils.get_access_token",
+        "gemini_webapi.utils.botguard",
+    ):
+        try:
+            mod = importlib.import_module(mod_name)
+            if hasattr(mod, "Endpoint"):
+                mod.Endpoint = scoped  # type: ignore[attr-defined]
+        except Exception:
+            continue
+
+
 class WebAPIClient(BaseGeminiClient):
     """Adapter over :class:`gemini_webapi.GeminiClient` (processSession / Gemini 4).
 
@@ -74,11 +123,13 @@ class WebAPIClient(BaseGeminiClient):
         authuser: int = 0,
         verify: bool = True,
     ) -> None:
+        self._authuser = max(0, int(authuser))
+        apply_authuser_endpoints(self._authuser)
         cookie_payload = _build_cookie_payload(psid, psidts, cookies)
         self._client = _LowRetryGeminiClient(
             cookies=cookie_payload,
             proxy=proxy,
-            authuser=authuser,
+            authuser=self._authuser,
             verify=verify,
         )
 

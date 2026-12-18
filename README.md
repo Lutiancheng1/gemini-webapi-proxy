@@ -212,7 +212,7 @@ are kept as legacy aliases for compatibility.
 | `GOP_GEMINI_COOKIES_RAW` | _(empty)_ | full `Cookie` request header (recommended; auto-extracts `1PSID`/`1PSIDTS`) |
 | `GOP_AUTH_USER` | `0` | Google multi-account slot (`/u/0/`, `/u/5/`, …) |
 | `GOP_REFRESH_INTERVAL` | `1440` | background cookie rotation interval in minutes (`0` disables) |
-| `GOP_HTTP_PROXY` | _(empty)_ | local HTTP proxy (`http://127.0.0.1:7897`) |
+| `GOP_HTTP_PROXY` | _(empty)_ | `auto` (detects OS proxy or standard Clash `7890` / Clash Verge `7897` / etc.), manual URL (e.g. `http://127.0.0.1:7890`), or `none` for direct |
 | `GOP_VERIFY_SSL` | `true` | set `false` for local MITM proxies with custom CA certs |
 | `GOP_ENABLE_STREAM` | `true` | enable SSE streaming (`stream=true`) on chat completions |
 | `GOP_CHAT_TIMEOUT` | `180` | seconds |

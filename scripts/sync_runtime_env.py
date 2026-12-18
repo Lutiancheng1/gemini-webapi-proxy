@@ -30,6 +30,7 @@ if SRC.is_dir() and str(SRC) not in sys.path:
 # Touch the package to trigger cookie-source registration.
 from gemini_webapi_proxy import cookies as _cookies  # noqa: E402,F401
 from gemini_webapi_proxy.cookies import SOURCES, build_source  # noqa: E402
+from gemini_webapi_proxy.utils.proxy import detect_local_proxy  # noqa: E402
 
 
 def _escape_env(value: str) -> str:
@@ -61,7 +62,8 @@ def main() -> int:
     )
     p.add_argument(
         "--docker-proxy",
-        default=os.getenv("DOCKER_HTTP_PROXY", "http://127.0.0.1:7897").strip(),
+        default=os.getenv("DOCKER_HTTP_PROXY", "").strip() or (detect_local_proxy() or "auto"),
+        help="HTTP proxy URL written to runtime.env (default: auto-detected local proxy or 'auto')",
     )
     p.add_argument(
         "--auth-user",
