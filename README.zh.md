@@ -345,8 +345,11 @@ GPL-3.0。安装运行时依赖即表示同意其协议。
 ## 🙏 致谢
 
 - [HanaokaYuzu/Gemini-API](https://github.com/HanaokaYuzu/Gemini-API) ——
-  上游逆向客户端,没有它就没有这个项目
-- OpenAI Python SDK 团队 —— 干净、广为实现的 API 协议,让这类网关
+  上游逆向客户端，没有它就没有这个项目
+- [luuquangvu/Gemini-API](https://github.com/luuquangvu/Gemini-API)（上游
+  [PR #387](https://github.com/HanaokaYuzu/Gemini-API/pull/387)）——
+  感谢其对 `processSession`、BotGuard、Gemini 4 与多模态工具协议的逆向与实现贡献
+- OpenAI Python SDK 团队 —— 干净、广为实现的 API 协议，让这类网关
   容易构建
 - 所有 [contributors](https://github.com/Lutiancheng1/gemini-webapi-proxy/graphs/contributors)
   和早期测试者

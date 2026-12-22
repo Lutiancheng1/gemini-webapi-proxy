@@ -373,6 +373,10 @@ Use it only in compliance with Google's Terms of Service.
 - [HanaokaYuzu/Gemini-API](https://github.com/HanaokaYuzu/Gemini-API) —
   the upstream reverse-engineered client without which this project
   would not exist
+- [luuquangvu/Gemini-API](https://github.com/luuquangvu/Gemini-API) (upstream
+  [PR #387](https://github.com/HanaokaYuzu/Gemini-API/pull/387)) —
+  for the `processSession` / BotGuard / Gemini 4 / multimodal tool protocol
+  contributions that this gateway builds on
 - The OpenAI Python SDK team — for a clean, widely-implemented API
   contract that makes this kind of gateway easy to build
 - All [contributors](https://github.com/Lutiancheng1/gemini-webapi-proxy/graphs/contributors)
