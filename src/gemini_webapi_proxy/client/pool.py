@@ -316,7 +316,9 @@ async def update_cookies(
                 _persist_runtime_cookies(settings, cookie_map, auth_user=effective_auth_user)
             )
 
-        for prev in {c for c in (old_client, old_slot_client) if c is not None and c is not new_client}:
+        for prev in {
+            c for c in (old_client, old_slot_client) if c is not None and c is not new_client
+        }:
             try:
                 await prev.close()
             except Exception:

@@ -127,11 +127,14 @@ def test_account_pool_round_robin_and_circuit_breaker_cooldown(tmp_path: Path) -
 
 
 def test_classify_failure_and_remaining_credits() -> None:
+    assert classify_failure(RuntimeError("Permission denied. Account status: UNAUTHENTICATED")) == (
+        True,
+        True,
+    )
     assert classify_failure(
-        RuntimeError("Permission denied. Account status: UNAUTHENTICATED")
-    ) == (True, True)
-    assert classify_failure(
-        RuntimeError("I couldn't generate the image because this turn has reached its tool-call limit.")
+        RuntimeError(
+            "I couldn't generate the image because this turn has reached its tool-call limit."
+        )
     ) == (True, False)
     assert classify_failure(UpstreamRefusalError("tool call limit reached")) == (True, False)
     assert classify_failure(ValueError("bad user input")) == (False, False)
@@ -269,7 +272,9 @@ def test_admin_accounts_crud_and_usage_pool_routes(tmp_path: Path, monkeypatch) 
         assert rp.status_code == 200
         assert rp.json()["account"]["status"] == "disabled"
 
-        rp2 = client.patch("/admin/accounts/ultra-2", json={"enabled": True, "reset_cooldown": True})
+        rp2 = client.patch(
+            "/admin/accounts/ultra-2", json={"enabled": True, "reset_cooldown": True}
+        )
         assert rp2.status_code == 200
         assert rp2.json()["account"]["enabled"] is True
 
