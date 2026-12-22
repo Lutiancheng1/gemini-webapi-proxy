@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import time
 import uuid
@@ -9,7 +10,15 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-from gemini_webapi_proxy.client.pool import get_client, registry
+from gemini_webapi_proxy.client.pool import (
+    acquire_failover_candidates,
+    get_client,
+    get_client_for_slot,
+    has_multi_accounts,
+    record_slot_failure,
+    record_slot_success,
+    registry,
+)
 from gemini_webapi_proxy.config import Settings
 from gemini_webapi_proxy.downloaders.chain import generated_image_to_b64
 from gemini_webapi_proxy.errors import UpstreamRefusalError
@@ -22,6 +31,8 @@ from gemini_webapi_proxy.schemas import (
 )
 from gemini_webapi_proxy.utils.media import materialize_reference_images, normalize_image_field
 from gemini_webapi_proxy.utils.upstream_refusal import looks_like_upstream_refusal
+
+logger = logging.getLogger(__name__)
 
 QUOTA_PATTERNS = (
     r"limit resets",
@@ -139,6 +150,47 @@ def _extract_chat_options(
     return temporary, thinking_level, tool
 
 
+async def _run_chat_with_client(
+    client: Any,
+    settings: Settings,
+    *,
+    resolved: str,
+    runtime: str,
+    prompt: str,
+    ref_paths: list[Path],
+    temporary: bool,
+    thinking_level: str | None,
+    tool: str | None,
+) -> ChatCompletionResponse:
+    output = await asyncio.wait_for(
+        client.generate_content(
+            prompt,
+            files=ref_paths or None,
+            model=runtime,
+            temporary=temporary,
+            thinking_level=thinking_level,
+            tool=tool,
+        ),
+        timeout=settings.chat_timeout,
+    )
+    text = (output.text or "").strip()
+    thoughts = (getattr(output, "thoughts", None) or "").strip()
+    images = output.images or []
+    payload: dict[str, Any] = {"role": "assistant", "content": text}
+    if thoughts:
+        payload["reasoning_content"] = thoughts
+    if images:
+        payload["images"] = [{"url": img.url} for img in images]
+    if _quota_message(text) and not images:
+        raise RuntimeError(text)
+    return ChatCompletionResponse(
+        id=f"chatcmpl-{uuid.uuid4().hex[:12]}",
+        created=int(time.time()),
+        model=resolved,
+        choices=[ChatCompletionChoice(message=payload)],
+    )
+
+
 async def create_chat_completion(
     settings: Settings,
     *,
@@ -147,9 +199,6 @@ async def create_chat_completion(
     reasoning_effort: str | None = None,
     extra_body: dict[str, Any] | None = None,
 ) -> ChatCompletionResponse:
-    client = await get_client(settings)
-    resolved = registry.resolve_id(model)
-    runtime = registry.resolve_runtime(resolved)
     prompt, msg_refs = _messages_to_prompt_and_refs(messages)
     temporary, thinking_level, tool = _extract_chat_options(
         settings,
@@ -160,32 +209,54 @@ async def create_chat_completion(
     if msg_refs:
         ref_paths = await materialize_reference_images(msg_refs, proxy=settings.http_proxy)
     try:
-        output = await asyncio.wait_for(
-            client.generate_content(
-                prompt,
-                files=ref_paths or None,
-                model=runtime,
-                temporary=temporary,
-                thinking_level=thinking_level,
-                tool=tool,
-            ),
-            timeout=settings.chat_timeout,
-        )
-        text = (output.text or "").strip()
-        thoughts = (getattr(output, "thoughts", None) or "").strip()
-        images = output.images or []
-        payload: dict[str, Any] = {"role": "assistant", "content": text}
-        if thoughts:
-            payload["reasoning_content"] = thoughts
-        if images:
-            payload["images"] = [{"url": img.url} for img in images]
-        if _quota_message(text) and not images:
-            raise RuntimeError(text)
-        return ChatCompletionResponse(
-            id=f"chatcmpl-{uuid.uuid4().hex[:12]}",
-            created=int(time.time()),
-            model=resolved,
-            choices=[ChatCompletionChoice(message=payload)],
+        if has_multi_accounts(settings):
+            candidates = await acquire_failover_candidates(settings)
+            last_exc: Exception | None = None
+            for idx, slot in enumerate(candidates):
+                try:
+                    client = await get_client_for_slot(slot, settings)
+                    resolved = registry.resolve_id(model)
+                    runtime = registry.resolve_runtime(resolved)
+                    res = await _run_chat_with_client(
+                        client,
+                        settings,
+                        resolved=resolved,
+                        runtime=runtime,
+                        prompt=prompt,
+                        ref_paths=ref_paths,
+                        temporary=temporary,
+                        thinking_level=thinking_level,
+                        tool=tool,
+                    )
+                    await record_slot_success(slot, client=client)
+                    return res
+                except Exception as exc:
+                    last_exc = exc
+                    should_failover, _ = await record_slot_failure(slot, exc, settings)
+                    if not should_failover or idx + 1 >= len(candidates):
+                        raise
+                    logger.warning(
+                        "chat_account_failover from=%s next=%s reason=%s",
+                        slot.account_id,
+                        candidates[idx + 1].account_id,
+                        str(exc)[:140],
+                    )
+            if last_exc is not None:
+                raise last_exc
+
+        client = await get_client(settings)
+        resolved = registry.resolve_id(model)
+        runtime = registry.resolve_runtime(resolved)
+        return await _run_chat_with_client(
+            client,
+            settings,
+            resolved=resolved,
+            runtime=runtime,
+            prompt=prompt,
+            ref_paths=ref_paths,
+            temporary=temporary,
+            thinking_level=thinking_level,
+            tool=tool,
         )
     finally:
         _cleanup_ref_paths(ref_paths)
@@ -337,6 +408,56 @@ async def stream_chat_completion(
     return _gen()
 
 
+async def _generate_images_with_client(
+    client: Any,
+    settings: Settings,
+    *,
+    prompt: str,
+    n: int,
+    size: str | None,
+    runtime: str,
+    ref_paths: list[Path],
+    image_options: dict[str, Any] | None,
+) -> list[ImageGenerationData]:
+    data: list[ImageGenerationData] = []
+    attempts = 0
+    max_attempts = max(n, 1) + 2
+    while len(data) < n and attempts < max_attempts:
+        attempts += 1
+        output = await asyncio.wait_for(
+            client.generate_content(
+                _image_prompt(prompt, size, has_reference=bool(ref_paths)),
+                files=ref_paths or None,
+                model=runtime,
+                tool="image",
+                image_options=image_options,
+            ),
+            timeout=settings.image_timeout,
+        )
+        text = (output.text or "").strip()
+        images = output.images or []
+        if not images:
+            if _quota_message(text):
+                raise RuntimeError(text)
+            if text:
+                raise RuntimeError(text)
+            raise RuntimeError(
+                "Gemini returned no image (the model path may not match; "
+                "try a different model or check GET /openai/v1/models)"
+            )
+        for img in images:
+            if len(data) >= n:
+                break
+            # Always return b64_json: Google CDN URLs are not fetchable by downstream clients.
+            data.append(
+                ImageGenerationData(
+                    revised_prompt=prompt,
+                    b64_json=await _image_to_b64(img, settings, client),
+                )
+            )
+    return data
+
+
 async def create_image_generation(
     settings: Settings,
     *,
@@ -348,9 +469,6 @@ async def create_image_generation(
     aspect_ratio: str | None = None,
     reference_images: list[str] | None = None,
 ) -> ImageGenerationResponse:
-    client = await get_client(settings)
-    target = registry.pick_image_model(model)
-    runtime = registry.resolve_runtime(target)
     refs = normalize_image_field(reference_images)
     ref_paths: list[Path] = []
     if refs:
@@ -361,43 +479,54 @@ async def create_image_generation(
         {"aspect_ratio": native_aspect} if native_aspect else None
     )
 
-    data: list[ImageGenerationData] = []
-    attempts = 0
-    max_attempts = max(n, 1) + 2
     try:
-        while len(data) < n and attempts < max_attempts:
-            attempts += 1
-            output = await asyncio.wait_for(
-                client.generate_content(
-                    _image_prompt(prompt, size, has_reference=bool(ref_paths)),
-                    files=ref_paths or None,
-                    model=runtime,
-                    tool="image",
-                    image_options=image_options,
-                ),
-                timeout=settings.image_timeout,
-            )
-            text = (output.text or "").strip()
-            images = output.images or []
-            if not images:
-                if _quota_message(text):
-                    raise RuntimeError(text)
-                if text:
-                    raise RuntimeError(text)
-                raise RuntimeError(
-                    "Gemini returned no image (the model path may not match; "
-                    "try a different model or check GET /openai/v1/models)"
-                )
-            for img in images:
-                if len(data) >= n:
-                    break
-                # Always return b64_json: Google CDN URLs are not fetchable by downstream clients.
-                data.append(
-                    ImageGenerationData(
-                        revised_prompt=prompt,
-                        b64_json=await _image_to_b64(img, settings, client),
+        if has_multi_accounts(settings):
+            candidates = await acquire_failover_candidates(settings)
+            last_exc: Exception | None = None
+            for idx, slot in enumerate(candidates):
+                try:
+                    client = await get_client_for_slot(slot, settings)
+                    target = registry.pick_image_model(model)
+                    runtime = registry.resolve_runtime(target)
+                    data = await _generate_images_with_client(
+                        client,
+                        settings,
+                        prompt=prompt,
+                        n=n,
+                        size=size,
+                        runtime=runtime,
+                        ref_paths=ref_paths,
+                        image_options=image_options,
                     )
-                )
+                    await record_slot_success(slot, client=client)
+                    return ImageGenerationResponse(created=int(time.time()), data=data)
+                except Exception as exc:
+                    last_exc = exc
+                    should_failover, _ = await record_slot_failure(slot, exc, settings)
+                    if not should_failover or idx + 1 >= len(candidates):
+                        raise
+                    logger.warning(
+                        "image_account_failover from=%s next=%s reason=%s",
+                        slot.account_id,
+                        candidates[idx + 1].account_id,
+                        str(exc)[:140],
+                    )
+            if last_exc is not None:
+                raise last_exc
+
+        client = await get_client(settings)
+        target = registry.pick_image_model(model)
+        runtime = registry.resolve_runtime(target)
+        data = await _generate_images_with_client(
+            client,
+            settings,
+            prompt=prompt,
+            n=n,
+            size=size,
+            runtime=runtime,
+            ref_paths=ref_paths,
+            image_options=image_options,
+        )
+        return ImageGenerationResponse(created=int(time.time()), data=data)
     finally:
         _cleanup_ref_paths(ref_paths)
-    return ImageGenerationResponse(created=int(time.time()), data=data)

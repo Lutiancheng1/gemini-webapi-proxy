@@ -97,6 +97,12 @@ class Settings(BaseSettings):
     # -- Data -------------------------------------------------------------
     data_dir: Path = DEFAULT_DATA_DIR
     registry_file: str = DEFAULT_REGISTRY_FILE
+    accounts_file: str = "accounts.json"
+
+    # -- Multi-account cookie pool ----------------------------------------
+    account_cooldown_seconds: float = 300.0
+    account_auth_cooldown_seconds: float = 1800.0
+    account_strategy: Literal["round_robin", "priority"] = "round_robin"
 
     # -- Image-capable model overrides -------------------------------------
     # When /openai/v1/models is queried, each model is annotated with
@@ -132,6 +138,10 @@ class Settings(BaseSettings):
     @property
     def registry_path(self) -> Path:
         return self.data_dir / self.registry_file
+
+    @property
+    def accounts_path(self) -> Path:
+        return self.data_dir / self.accounts_file
 
     @property
     def gemini_cookies(self) -> dict[str, str]:

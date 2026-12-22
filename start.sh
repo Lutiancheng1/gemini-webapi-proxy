@@ -2,8 +2,8 @@
 # Start gemini-webapi-proxy from a local venv (with Node BotGuard sidecar).
 #
 # Usage:
-#   ./start.sh                 # uses ./.env if present
-#   PORT=4983 ./start.sh       # override port
+#   ./start.sh                                      # default port 4982, ./data
+#   PORT=4983 GOP_DATA_DIR=./data-acc2 ./start.sh   # run a second isolated instance
 #
 # A venv is created on first run at ./.venv (Python 3.11+).
 set -euo pipefail

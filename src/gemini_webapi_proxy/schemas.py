@@ -88,3 +88,43 @@ class UpdateCookiesRequest(BaseModel):
         default=True,
         description="Write updated cookies to <GOP_DATA_DIR>/runtime.env (chmod 600).",
     )
+
+
+class UpsertAccountRequest(BaseModel):
+    account_id: str = Field(
+        ...,
+        min_length=1,
+        max_length=64,
+        description="Unique account identifier (e.g. 'default', 'acc-2', 'ultra-b').",
+    )
+    cookies: str = Field(..., min_length=1, description="Full browser Cookie header string.")
+    label: str | None = Field(default=None, max_length=120)
+    auth_user: int = Field(default=0, ge=0)
+    enabled: bool = Field(default=True)
+    priority: int = Field(default=100, ge=0, le=1000)
+    proxy: str | None = Field(default=None, description="Optional per-account HTTP proxy URL.")
+    validate_session: bool = Field(
+        default=True,
+        alias="validate",
+        description="Validate cookies by initialising a client before saving.",
+    )
+    persist: bool = Field(
+        default=True,
+        description="Persist account pool to <GOP_DATA_DIR>/accounts.json (chmod 600).",
+    )
+
+    model_config = {"populate_by_name": True}
+
+
+class PatchAccountRequest(BaseModel):
+    label: str | None = Field(default=None, max_length=120)
+    cookies: str | None = Field(default=None, min_length=1)
+    auth_user: int | None = Field(default=None, ge=0)
+    enabled: bool | None = None
+    priority: int | None = Field(default=None, ge=0, le=1000)
+    proxy: str | None = None
+    reset_cooldown: bool = False
+    validate_session: bool = Field(default=True, alias="validate")
+    persist: bool = True
+
+    model_config = {"populate_by_name": True}
