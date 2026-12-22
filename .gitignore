@@ -15,6 +15,7 @@ htmlcov/
 data/runtime.env
 data/accounts.json
 data/model_registry.json
+data/artifacts/
 data/*.lock
 data-*/
 

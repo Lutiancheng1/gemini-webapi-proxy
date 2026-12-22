@@ -401,7 +401,10 @@ class ModelRegistry:
         entry.probed_at = int(time.time())
 
     def list_openai_models(
-        self, *, image_overrides: set[str] | None = None
+        self,
+        *,
+        image_overrides: set[str] | None = None,
+        include_virtual: bool = False,
     ) -> list[dict[str, Any]]:
         """Return the curated set of OpenAI-visible model entries.
 
@@ -411,10 +414,10 @@ class ModelRegistry:
           * One entry per live chat-capable backend discovered from Gemini Web
             (e.g. ``gemini-auto``, ``gemini-hydrogen``, ``gemini-neon``,
             ``gemini-carbon``).
-
-        Auto-generated compatibility aliases (``gemini-3-flash``,
-        ``gemini-2.0-flash``, ``gemini-advanced``, ...) remain indexed for
-        inbound ``resolve_id()`` calls without cluttering ``GET /models``.
+          * When ``include_virtual=True`` (used by ``GET /openai/v1/models``),
+            also exposes specialist tool models: ``gemini-veo`` (video),
+            ``gemini-lyria`` (music), ``gemini-deep-research``,
+            ``gemini-search``, and ``gemini-canvas``.
         """
         created = int(time.time())
         out: list[dict[str, Any]] = []
@@ -437,4 +440,75 @@ class ModelRegistry:
             seen_chat.add(entry.id)
             out.append(entry.to_openai(created, image_overrides=image_overrides))
 
+        if include_virtual:
+            existing_ids = {item["id"] for item in out}
+            for vid, caps in _VIRTUAL_SPECIALIST_MODELS:
+                if vid not in existing_ids:
+                    out.append(
+                        {
+                            "id": vid,
+                            "object": "model",
+                            "created": created,
+                            "owned_by": "google",
+                            "capabilities": dict(caps),
+                        }
+                    )
+
         return sorted(out, key=lambda x: x["id"])
+
+
+_VIRTUAL_SPECIALIST_MODELS: tuple[tuple[str, dict[str, bool]], ...] = (
+    (
+        "gemini-veo",
+        {"chat": False, "image": False, "video": True},
+    ),
+    (
+        "gemini-lyria",
+        {"chat": False, "image": False, "music": True},
+    ),
+    (
+        "gemini-deep-research",
+        {"chat": True, "image": False, "research": True},
+    ),
+    (
+        "gemini-search",
+        {"chat": True, "image": False, "search": True},
+    ),
+    (
+        "gemini-canvas",
+        {"chat": True, "image": False, "canvas": True},
+    ),
+)
+
+
+def parse_virtual_tool_model(model_id: str) -> tuple[str, str | None]:
+    """Map virtual tool model names or suffixes to ``(base_model, tool)``.
+
+    Examples:
+      * ``gemini-deep-research`` -> ``("gemini-auto", "deep_research")``
+      * ``gemini-search`` -> ``("gemini-auto", "search")``
+      * ``gemini-neon-search`` -> ``("gemini-neon", "search")``
+      * ``gemini-canvas`` -> ``("gemini-auto", "canvas")``
+      * ``gemini-neon-canvas`` -> ``("gemini-neon", "canvas")``
+      * ``gemini-veo`` / ``veo`` / ``veo-3`` -> ``("gemini-auto", "video")``
+      * ``gemini-lyria`` / ``lyria`` -> ``("gemini-auto", "music")``
+    """
+    cleaned = (model_id or "").strip()
+    lowered = cleaned.lower()
+    if lowered in {"gemini-deep-research", "deep-research", "deep_research"}:
+        return "gemini-auto", "deep_research"
+    if lowered in {"gemini-search", "search"}:
+        return "gemini-auto", "search"
+    if lowered in {"gemini-canvas", "canvas"}:
+        return "gemini-auto", "canvas"
+    if lowered in {"gemini-veo", "veo", "veo-2", "veo-3", "gemini-video"}:
+        return "gemini-auto", "video"
+    if lowered in {"gemini-lyria", "lyria", "gemini-music"}:
+        return "gemini-auto", "music"
+    if lowered.endswith("-deep-research") and len(cleaned) > len("-deep-research"):
+        return cleaned[: -len("-deep-research")], "deep_research"
+    if lowered.endswith("-search") and len(cleaned) > len("-search"):
+        return cleaned[: -len("-search")], "search"
+    if lowered.endswith("-canvas") and len(cleaned) > len("-canvas"):
+        return cleaned[: -len("-canvas")], "canvas"
+    return cleaned, None

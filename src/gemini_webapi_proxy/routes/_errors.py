@@ -76,8 +76,17 @@ async def map_api_error(exc: Exception, settings: Settings) -> JSONResponse:
         return error_json(str(exc), 429, error_type="rate_limit_error")
     if isinstance(exc, ModelInvalidError):
         return error_json(str(exc), 400, error_type="invalid_request_error")
+    if isinstance(exc, ValueError):
+        text = str(exc)
+        if "unknown model name" in text.lower():
+            return error_json(text, 400, error_type="invalid_request_error")
+        return error_json(text, 400, error_type="invalid_request_error")
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError, GeminiTimeoutError)):
         return error_json("Request timed out", 504, error_type="timeout_error")
+    lower_msg = str(exc).lower()
+    if "unauthenticated" in lower_msg or "cookies have expired" in lower_msg:
+        await invalidate_client()
+        return error_json(str(exc), 401, error_type="authentication_error")
     if isinstance(exc, RuntimeError):
         text = str(exc)
         if looks_like_image_refusal(text) or looks_like_upstream_refusal(text):

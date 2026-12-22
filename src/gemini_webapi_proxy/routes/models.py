@@ -20,5 +20,5 @@ router = APIRouter(
 async def list_models() -> ModelListResponse:
     settings = get_settings()
     overrides = set(settings.image_model_overrides or [])
-    items = registry.list_openai_models(image_overrides=overrides)
+    items = registry.list_openai_models(image_overrides=overrides, include_virtual=True)
     return ModelListResponse(data=[ModelObject(**item) for item in items])

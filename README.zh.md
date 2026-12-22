@@ -2,7 +2,7 @@
 
 # 🌐 Gemini WebAPI Proxy
 
-**Google Gemini Web 的 OpenAI 兼容反向代理(对话 + 出图)。**
+**Google Gemini Web 的全功能 OpenAI 兼容网关（对话、生图/改图/GIF、Veo 视频、Lyria 音乐、Deep Research、联网搜索与 Canvas、服务端会话/Skills 及内置可视化管理台）。**
 任意 OpenAI 客户端直接换 `base_url` 就能用 —— **无需 API Key,复用浏览器登录态**。
 
 [![Release](https://img.shields.io/github/v/release/Lutiancheng1/gemini-webapi-proxy)](https://github.com/Lutiancheng1/gemini-webapi-proxy/releases)
@@ -74,15 +74,16 @@ Gemini Web 的人用** —— 浏览器里登录就有免费每日额度,想把�
 
 ## ✨ 特性
 
-- **即插即用 OpenAI 接口** — 把 `base_url` 指向 `http://localhost:4982/openai` 就能用，兼容 OpenAI Python SDK、`openai` CLI、ChatBox、NextChat、LobeChat、Outsider Studio 等
-- **Gemini 4 与流式对话补全** — 同时支持 SSE 流式（`stream=true`）与非流式 JSON，支持 `reasoning_effort`（`low`/`medium`/`high`）与 `reasoning_content` 思考输出、无痕会话与参考图
-- **原生图像生成** — 对接 Gemini 原生 `tool="image"` 与宽高比参数（`size` 自动映射 `1:1`/`16:9`/`9:16`/`4:3`/`3:4`），仅返回 base64（不下发 Google CDN URL）
-- **完整 Cookie Header 与热更新** — 支持桌面浏览器（Firefox/Safari/Chrome 等）、完整 `GOP_GEMINI_COOKIES_RAW` 环境变量、Netscape/单行 Cookie 文件、多账号槽位 `GOP_AUTH_USER` 以及无重启 `POST /admin/cookies` 热更新
+- **即插即用 OpenAI 接口** — 把 `base_url` 指向 `http://localhost:4982/openai` 就能用，兼容 OpenAI Python SDK、`openai` CLI、ChatBox、NextChat、LobeChat、Cherry Studio 等
+- **Gemini 4 与流式对话补全** — 支持 SSE 流式（`stream=true`）与非流式 JSON、`reasoning_effort`（`low`/`medium`/`high`）思考链、多模态文件输入（图片/PDF/音视频）、服务端 `chat_id` 上下文续接与无痕会话
+- **视频生成（Veo）** — 异步任务接口 `POST /openai/v1/videos`、`GET /openai/v1/videos/{id}`、`GET /openai/v1/videos/{id}/content`（文生视频、图生视频、`16:9`/`9:16`、MP4/GIF 及封面，支持慢任务服务端轮询恢复与 1053 配额切号）
+- **音乐生成（Lyria）** — `POST /openai/v1/audio/music`、`GET /openai/v1/audio/music/{id}`、`GET /openai/v1/audio/music/{id}/content`（支持 `duration`/`vocals`/`genre`，输出 MP3/MP4）
+- **Deep Research、联网搜索与 Canvas** — 提供异步接口 `POST /openai/v1/research`（含计划确认）与虚拟模型名（`gemini-deep-research`、`gemini-search`、`gemini-canvas`），自动附带引用来源与 Canvas 工件
+- **图像全套能力** — `POST /openai/v1/images/generations`（全比例、`output_format="gif"`、参考图）与 `POST /openai/v1/images/edits`（图生图/改图），统一返回 base64
+- **服务端会话与 Skills（Gems）** — `GET/DELETE /openai/v1/chats` 与 `/openai/v1/skills` 全套增删改查
+- **内置 Web 管理控制台（`/admin/ui`）** — 零外部 CDN 依赖的单页控制台，支持多账号池管理、Cookie 热更新与交互式多模态 Playground
+- **多账号 Cookie 池与熔断冷却** — 支持轮询/优先级策略，配额耗尽（`1053`/`429`）或认证失效自动冷却切号
 - **Docker 一键常驻** — 内置 Node 22 + Python 3.12 + 共享 Chromium（开箱支持 `processSession` BotGuard sidecar），`docker compose up -d`
-- **多通道兜底下载** — 域名隔离 `library-save` -> `httpx` -> Playwright Chromium
-- **精准错误映射** — 上游策略拒答映射为 HTTP 403，配额/限流映射为 HTTP 429，认证失效映射为 HTTP 401
-- **可选 API Key 与 CORS** — 设 `GOP_API_KEY=...` 开启 Bearer 鉴权；`GOP_CORS_ORIGINS` 控制跨域
-- **动态 Gemini 4 模型注册表** — 自动发现 `gemini-auto`、`gemini-hydrogen`、`gemini-neon`、`gemini-carbon`，同时保持旧别名（`gemini-3-flash`、`gemini-3-pro`、`gemini-2.5-*-image`）平滑兼容
 
 ## 🚀 快速开始
 
@@ -190,6 +191,18 @@ pathlib.Path("out.png").write_bytes(base64.b64decode(img.data[0].b64_json))
 客户端无法直连 `lh3.googleusercontent.com/...`。出图流水线与下载链
 见 [docs/api.md](docs/api.md#reference-images) 和
 [docs/downloaders.md](docs/downloaders.md)。
+
+### 全套多模态端点速览
+
+| 能力 | 接口 / 虚拟模型 | 说明 |
+|------|-----------------|------|
+| **Web 管理台 & Playground** | `GET /admin/ui`（`/` 自动跳转） | 多账号池管理、Cookie 热更新、一站式测试对话/生图/生视频/生音乐/Deep Research |
+| **视频生成（Veo）** | `POST /openai/v1/videos` · `GET /openai/v1/videos/{id}` · `GET /openai/v1/videos/{id}/content` | 文生视频、图生视频、`aspect_ratio`（`16:9`/`9:16`）、`format`（`video`/`gif`） |
+| **音乐生成（Lyria）** | `POST /openai/v1/audio/music` · `GET /openai/v1/audio/music/{id}` · `GET /openai/v1/audio/music/{id}/content` | 支持 `duration`、`vocals`、`genre`；输出 MP3/MP4 |
+| **深度研究（Deep Research）** | `POST /openai/v1/research` · `POST /openai/v1/research/{id}/confirm` · `model="gemini-deep-research"` | 自动生成研究计划、确认执行、轮询导出带引用完整报告 |
+| **改图与动图 GIF** | `POST /openai/v1/images/edits` · `POST /openai/v1/images/generations` | 支持 Multipart/JSON 图生图编辑、`aspect_ratio`、`output_format="gif"` |
+| **联网搜索与 Canvas** | `model="gemini-search"` · `model="gemini-canvas"` | 在 `/chat/completions` 直接触发原生联网搜索（附来源引用）与 Canvas |
+| **服务端会话与 Skills** | `GET/DELETE /openai/v1/chats` · `GET/POST/PATCH/DELETE /openai/v1/skills` | 读取/删除 Gemini 服务端会话，管理自定义 Gems/Skills |
 
 ## ⚙️ 配置
 

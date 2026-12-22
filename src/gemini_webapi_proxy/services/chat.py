@@ -19,6 +19,7 @@ from gemini_webapi_proxy.client.pool import (
     record_slot_success,
     registry,
 )
+from gemini_webapi_proxy.client.registry import parse_virtual_tool_model
 from gemini_webapi_proxy.config import Settings
 from gemini_webapi_proxy.downloaders.chain import generated_image_to_b64
 from gemini_webapi_proxy.errors import UpstreamRefusalError
@@ -28,6 +29,11 @@ from gemini_webapi_proxy.schemas import (
     ChatMessage,
     ImageGenerationData,
     ImageGenerationResponse,
+)
+from gemini_webapi_proxy.services.research import (
+    format_citations_markdown,
+    run_deep_research_lifecycle,
+    serialize_citations,
 )
 from gemini_webapi_proxy.utils.media import materialize_reference_images, normalize_image_field
 from gemini_webapi_proxy.utils.upstream_refusal import looks_like_upstream_refusal
@@ -98,6 +104,34 @@ def _messages_to_prompt_and_refs(messages: list[ChatMessage]) -> tuple[str, list
                 url = url_part.get("url") if isinstance(url_part, dict) else str(url_part)
                 if url:
                     refs.append(url)
+            elif ptype == "input_audio":
+                audio_part = part.get("input_audio") or {}
+                if isinstance(audio_part, dict) and audio_part.get("data"):
+                    fmt = (audio_part.get("format") or "mp3").strip().lower()
+                    mime = "audio/wav" if fmt == "wav" else f"audio/{fmt}"
+                    data_str = str(audio_part["data"]).strip()
+                    refs.append(
+                        data_str
+                        if data_str.startswith("data:")
+                        else f"data:{mime};base64,{data_str}"
+                    )
+            elif ptype in {"file", "input_file", "file_url"}:
+                raw_file = part.get("file")
+                file_obj: dict[str, Any] = raw_file if isinstance(raw_file, dict) else part
+                file_url = file_obj.get("url") or file_obj.get("file_url")
+                file_data = file_obj.get("file_data") or file_obj.get("data")
+                if isinstance(file_url, str) and file_url.strip():
+                    refs.append(file_url.strip())
+                elif isinstance(file_data, str) and file_data.strip():
+                    if file_data.strip().startswith("data:"):
+                        refs.append(file_data.strip())
+                    else:
+                        mime = (
+                            file_obj.get("mime_type")
+                            or file_obj.get("content_type")
+                            or "application/octet-stream"
+                        )
+                        refs.append(f"data:{mime};base64,{file_data.strip()}")
         chunks.append(f"{role}: {' '.join(text_parts)}")
     return "\n\n".join(chunks), refs
 
@@ -140,14 +174,62 @@ async def _image_to_b64(image: Any, settings: Settings, client: Any) -> str:
 def _extract_chat_options(
     settings: Settings,
     *,
+    model: str = "",
     reasoning_effort: str | None,
     extra_body: dict[str, Any] | None,
-) -> tuple[bool, str | None, str | None]:
+) -> dict[str, Any]:
     extra = extra_body or {}
+    base_model, virtual_tool = parse_virtual_tool_model(model)
     temporary = bool(extra.get("temporary", settings.default_temporary))
     thinking_level = reasoning_effort or extra.get("thinking_level")
-    tool = extra.get("tool")
-    return temporary, thinking_level, tool
+    tool = extra.get("tool") or virtual_tool
+    skills = extra.get("skills") or extra.get("skill")
+    chat_id = extra.get("chat_id") or extra.get("session_id")
+    chat_metadata = extra.get("chat_metadata") or extra.get("session_metadata")
+    include_citations = bool(extra.get("include_citations", True))
+    return {
+        "base_model": base_model,
+        "temporary": temporary,
+        "thinking_level": thinking_level,
+        "tool": tool,
+        "skills": skills,
+        "chat_id": chat_id,
+        "chat_metadata": chat_metadata,
+        "include_citations": include_citations,
+    }
+
+
+def _build_optional_chat_session(
+    client: Any,
+    *,
+    runtime: Any,
+    chat_id: str | None,
+    chat_metadata: list[str] | None,
+) -> Any | None:
+    if not chat_id and not chat_metadata:
+        return None
+    start_chat = getattr(client, "start_chat", None)
+    if start_chat is None:
+        return None
+    kwargs: dict[str, Any] = {"model": runtime}
+    if isinstance(chat_metadata, list) and chat_metadata:
+        kwargs["metadata"] = [str(x) for x in chat_metadata]
+    if chat_id:
+        kwargs["cid"] = str(chat_id)
+    return start_chat(**kwargs)
+
+
+def _serialize_canvas_artifacts(artifacts: Any) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for a in artifacts or []:
+        out.append(
+            {
+                "title": getattr(a, "title", "") or "",
+                "filename": getattr(a, "filename", "") or "",
+                "url": getattr(a, "url", "") or "",
+            }
+        )
+    return out
 
 
 async def _run_chat_with_client(
@@ -161,26 +243,81 @@ async def _run_chat_with_client(
     temporary: bool,
     thinking_level: str | None,
     tool: str | None,
+    skills: Any = None,
+    chat_id: str | None = None,
+    chat_metadata: list[str] | None = None,
+    include_citations: bool = True,
 ) -> ChatCompletionResponse:
+    if tool == "deep_research":
+        res = await run_deep_research_lifecycle(
+            client,
+            prompt=prompt,
+            model=resolved,
+            auto_confirm=True,
+            timeout=settings.research_timeout,
+        )
+        report = (res.get("report") or "").strip()
+        cites = res.get("citations") or []
+        if include_citations and cites:
+            report = f"{report}{format_citations_markdown(cites)}"
+        payload: dict[str, Any] = {"role": "assistant", "content": report}
+        if cites:
+            payload["citations"] = [c.model_dump() for c in cites]
+        if res.get("cid"):
+            payload["chat_id"] = res["cid"]
+        if res.get("plan"):
+            payload["research_plan"] = res["plan"]
+        return ChatCompletionResponse(
+            id=f"chatcmpl-{uuid.uuid4().hex[:12]}",
+            created=int(time.time()),
+            model="gemini-deep-research",
+            choices=[ChatCompletionChoice(message=payload)],
+        )
+
+    chat_session = _build_optional_chat_session(
+        client,
+        runtime=runtime,
+        chat_id=chat_id,
+        chat_metadata=chat_metadata,
+    )
+    gen_kwargs: dict[str, Any] = {
+        "files": ref_paths or None,
+        "model": runtime,
+        "temporary": temporary,
+        "thinking_level": thinking_level,
+        "tool": tool,
+    }
+    if skills:
+        gen_kwargs["skills"] = skills
+    if chat_session is not None:
+        gen_kwargs["chat"] = chat_session
+
     output = await asyncio.wait_for(
-        client.generate_content(
-            prompt,
-            files=ref_paths or None,
-            model=runtime,
-            temporary=temporary,
-            thinking_level=thinking_level,
-            tool=tool,
-        ),
+        client.generate_content(prompt, **gen_kwargs),
         timeout=settings.chat_timeout,
     )
     text = (output.text or "").strip()
     thoughts = (getattr(output, "thoughts", None) or "").strip()
     images = output.images or []
-    payload: dict[str, Any] = {"role": "assistant", "content": text}
+    cites = serialize_citations(getattr(output, "citations", None))
+    canvas_artifacts = _serialize_canvas_artifacts(getattr(output, "canvas_artifacts", None))
+    metadata = list(getattr(output, "metadata", None) or [])
+
+    if include_citations and cites:
+        text = f"{text}{format_citations_markdown(cites)}"
+
+    payload = {"role": "assistant", "content": text}
     if thoughts:
         payload["reasoning_content"] = thoughts
     if images:
         payload["images"] = [{"url": img.url} for img in images]
+    if cites:
+        payload["citations"] = [c.model_dump() for c in cites]
+    if canvas_artifacts:
+        payload["canvas_artifacts"] = canvas_artifacts
+    if metadata:
+        payload["chat_id"] = metadata[0]
+        payload["session_metadata"] = metadata
     if _quota_message(text) and not images:
         raise RuntimeError(text)
     return ChatCompletionResponse(
@@ -200,11 +337,13 @@ async def create_chat_completion(
     extra_body: dict[str, Any] | None = None,
 ) -> ChatCompletionResponse:
     prompt, msg_refs = _messages_to_prompt_and_refs(messages)
-    temporary, thinking_level, tool = _extract_chat_options(
+    opts = _extract_chat_options(
         settings,
+        model=model,
         reasoning_effort=reasoning_effort,
         extra_body=extra_body,
     )
+    base_model = opts["base_model"]
     ref_paths: list[Path] = []
     if msg_refs:
         ref_paths = await materialize_reference_images(msg_refs, proxy=settings.http_proxy)
@@ -215,7 +354,7 @@ async def create_chat_completion(
             for idx, slot in enumerate(candidates):
                 try:
                     client = await get_client_for_slot(slot, settings)
-                    resolved = registry.resolve_id(model)
+                    resolved = registry.resolve_id(base_model)
                     runtime = registry.resolve_runtime(resolved)
                     res = await _run_chat_with_client(
                         client,
@@ -224,9 +363,13 @@ async def create_chat_completion(
                         runtime=runtime,
                         prompt=prompt,
                         ref_paths=ref_paths,
-                        temporary=temporary,
-                        thinking_level=thinking_level,
-                        tool=tool,
+                        temporary=opts["temporary"],
+                        thinking_level=opts["thinking_level"],
+                        tool=opts["tool"],
+                        skills=opts["skills"],
+                        chat_id=opts["chat_id"],
+                        chat_metadata=opts["chat_metadata"],
+                        include_citations=opts["include_citations"],
                     )
                     await record_slot_success(slot, client=client)
                     return res
@@ -245,7 +388,7 @@ async def create_chat_completion(
                 raise last_exc
 
         client = await get_client(settings)
-        resolved = registry.resolve_id(model)
+        resolved = registry.resolve_id(base_model)
         runtime = registry.resolve_runtime(resolved)
         return await _run_chat_with_client(
             client,
@@ -254,9 +397,13 @@ async def create_chat_completion(
             runtime=runtime,
             prompt=prompt,
             ref_paths=ref_paths,
-            temporary=temporary,
-            thinking_level=thinking_level,
-            tool=tool,
+            temporary=opts["temporary"],
+            thinking_level=opts["thinking_level"],
+            tool=opts["tool"],
+            skills=opts["skills"],
+            chat_id=opts["chat_id"],
+            chat_metadata=opts["chat_metadata"],
+            include_citations=opts["include_citations"],
         )
     finally:
         _cleanup_ref_paths(ref_paths)
@@ -295,15 +442,14 @@ async def stream_chat_completion(
     extra_body: dict[str, Any] | None = None,
 ) -> AsyncIterator[str]:
     """Yield OpenAI-compatible Server-Sent Events (``data: {...}\\n\\n``)."""
-    client = await get_client(settings)
-    resolved = registry.resolve_id(model)
-    runtime = registry.resolve_runtime(resolved)
     prompt, msg_refs = _messages_to_prompt_and_refs(messages)
-    temporary, thinking_level, tool = _extract_chat_options(
+    opts = _extract_chat_options(
         settings,
+        model=model,
         reasoning_effort=reasoning_effort,
         extra_body=extra_body,
     )
+    base_model = opts["base_model"]
     ref_paths: list[Path] = []
     if msg_refs:
         ref_paths = await materialize_reference_images(msg_refs, proxy=settings.http_proxy)
@@ -311,23 +457,98 @@ async def stream_chat_completion(
     completion_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
     created = int(time.time())
 
+    # Deep Research virtual model stream: emit status as reasoning_content, then full report.
+    if opts["tool"] == "deep_research":
+        client = await get_client(settings)
+
+        async def _deep_research_gen() -> AsyncIterator[str]:
+            try:
+                yield _sse_chunk(
+                    completion_id=completion_id,
+                    created=created,
+                    model="gemini-deep-research",
+                    delta={
+                        "role": "assistant",
+                        "reasoning_content": "Creating Gemini Deep Research plan...\n",
+                    },
+                )
+                res = await run_deep_research_lifecycle(
+                    client,
+                    prompt=prompt,
+                    model=base_model,
+                    auto_confirm=True,
+                    timeout=settings.research_timeout,
+                )
+                plan = res.get("plan") or {}
+                if plan.get("title"):
+                    yield _sse_chunk(
+                        completion_id=completion_id,
+                        created=created,
+                        model="gemini-deep-research",
+                        delta={
+                            "reasoning_content": f"Research plan: {plan['title']}\nReport ready.\n"
+                        },
+                    )
+                report = (res.get("report") or "").strip()
+                cites = res.get("citations") or []
+                if opts["include_citations"] and cites:
+                    report = f"{report}{format_citations_markdown(cites)}"
+                yield _sse_chunk(
+                    completion_id=completion_id,
+                    created=created,
+                    model="gemini-deep-research",
+                    delta={"content": report},
+                )
+                yield _sse_chunk(
+                    completion_id=completion_id,
+                    created=created,
+                    model="gemini-deep-research",
+                    delta={},
+                    finish_reason="stop",
+                )
+                yield "data: [DONE]\n\n"
+            except Exception as exc:
+                err_payload = {"error": {"message": str(exc), "type": "api_error"}}
+                yield f"data: {json.dumps(err_payload, ensure_ascii=False)}\n\n"
+                yield "data: [DONE]\n\n"
+            finally:
+                _cleanup_ref_paths(ref_paths)
+
+        return _deep_research_gen()
+
+    client = await get_client(settings)
+    resolved = registry.resolve_id(base_model)
+    runtime = registry.resolve_runtime(resolved)
+    chat_session = _build_optional_chat_session(
+        client,
+        runtime=runtime,
+        chat_id=opts["chat_id"],
+        chat_metadata=opts["chat_metadata"],
+    )
+
     async def _gen() -> AsyncIterator[str]:
         sent_role = False
         emitted_text = ""
         emitted_thoughts = ""
         final_text = ""
         final_images: list[Any] = []
+        final_citations: list[Any] = []
         deadline = time.monotonic() + settings.chat_timeout
 
         try:
-            stream = client.generate_content_stream(
-                prompt,
-                files=ref_paths or None,
-                model=runtime,
-                temporary=temporary,
-                thinking_level=thinking_level,
-                tool=tool,
-            )
+            gen_kwargs: dict[str, Any] = {
+                "files": ref_paths or None,
+                "model": runtime,
+                "temporary": opts["temporary"],
+                "thinking_level": opts["thinking_level"],
+                "tool": opts["tool"],
+            }
+            if opts["skills"]:
+                gen_kwargs["skills"] = opts["skills"]
+            if chat_session is not None:
+                gen_kwargs["chat"] = chat_session
+
+            stream = client.generate_content_stream(prompt, **gen_kwargs)
             aiter = stream.__aiter__()
             while True:
                 remaining = deadline - time.monotonic()
@@ -341,6 +562,9 @@ async def stream_chat_completion(
                 final_text = chunk.text or final_text
                 if chunk.images:
                     final_images = list(chunk.images)
+                chunk_cites = getattr(chunk, "citations", None)
+                if chunk_cites:
+                    final_citations = list(chunk_cites)
 
                 thoughts_delta = chunk.thoughts_delta or ""
                 if (
@@ -377,6 +601,16 @@ async def stream_chat_completion(
             cleaned_final = final_text.strip()
             if cleaned_final and not final_images and looks_like_upstream_refusal(cleaned_final):
                 raise UpstreamRefusalError(cleaned_final)
+
+            if opts["include_citations"] and final_citations:
+                cites_md = format_citations_markdown(serialize_citations(final_citations))
+                if cites_md:
+                    yield _sse_chunk(
+                        completion_id=completion_id,
+                        created=created,
+                        model=resolved,
+                        delta={"content": cites_md},
+                    )
 
             if not sent_role:
                 yield _sse_chunk(
@@ -467,17 +701,22 @@ async def create_image_generation(
     size: str | None,
     response_format: str | None,
     aspect_ratio: str | None = None,
+    output_format: str | None = None,
     reference_images: list[str] | None = None,
+    uploaded_ref_paths: list[Path] | None = None,
 ) -> ImageGenerationResponse:
     refs = normalize_image_field(reference_images)
-    ref_paths: list[Path] = []
+    ref_paths: list[Path] = list(uploaded_ref_paths or [])
     if refs:
-        ref_paths = await materialize_reference_images(refs, proxy=settings.http_proxy)
+        ref_paths.extend(await materialize_reference_images(refs, proxy=settings.http_proxy))
 
     native_aspect = size_to_aspect_ratio(size, aspect_ratio)
-    image_options: dict[str, Any] | None = (
-        {"aspect_ratio": native_aspect} if native_aspect else None
-    )
+    image_options: dict[str, Any] = {}
+    if native_aspect:
+        image_options["aspect_ratio"] = native_aspect
+    if output_format in {"image", "gif"}:
+        image_options["format"] = output_format
+    eff_image_options: dict[str, Any] | None = image_options or None
 
     try:
         if has_multi_accounts(settings):
@@ -496,7 +735,7 @@ async def create_image_generation(
                         size=size,
                         runtime=runtime,
                         ref_paths=ref_paths,
-                        image_options=image_options,
+                        image_options=eff_image_options,
                     )
                     await record_slot_success(slot, client=client)
                     return ImageGenerationResponse(created=int(time.time()), data=data)
@@ -525,7 +764,7 @@ async def create_image_generation(
             size=size,
             runtime=runtime,
             ref_paths=ref_paths,
-            image_options=image_options,
+            image_options=eff_image_options,
         )
         return ImageGenerationResponse(created=int(time.time()), data=data)
     finally:

@@ -49,6 +49,7 @@ dependencies = [
   # Switch back to a PyPI version constraint once upstream merges and publishes 3.x.
   "gemini-webapi @ git+https://github.com/luuquangvu/Gemini-API.git@a45e0357bce64dd83822b0ca78d15fb818a33557",
   "python-dotenv>=1.0",
+  "python-multipart>=0.0.9",
 ]
 
 [project.optional-dependencies]

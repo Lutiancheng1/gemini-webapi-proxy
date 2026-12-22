@@ -64,6 +64,11 @@ _TRANSIENT_FAIL_MARKERS = (
     "rate limit",
     "temporarily blocked",
     "try again",
+    "video generation quota",
+    "image generation quota",
+    "out of quota",
+    "1053",
+    "1056",
 )
 
 

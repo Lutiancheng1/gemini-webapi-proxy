@@ -35,10 +35,16 @@ _MAX_WEBAPI_RETRY = max(0, int(os.getenv("GOP_WEBAPI_MAX_RETRY", "1")))
 class _LowRetryGeminiClient(_RealClient):
     """Gemini Web client with configurable automatic retries (default 1)."""
 
+    _last_polled_cid: str | None = None
+
     @running(retry=_MAX_WEBAPI_RETRY)
     async def _generate(self, *args: Any, **kwargs: Any):
         async for item in _RAW_GENERATE(self, *args, **kwargs):
             yield item
+
+    async def read_chat(self, cid: str, limit: int = 10) -> Any:
+        self._last_polled_cid = cid
+        return await super().read_chat(cid, limit=limit)
 
 
 def _build_cookie_payload(
@@ -229,6 +235,10 @@ class WebAPIClient(BaseGeminiClient):
         thinking_level: str | None,
         tool: str | None,
         image_options: dict[str, Any] | None,
+        video_options: dict[str, Any] | None = None,
+        music_options: dict[str, Any] | None = None,
+        skills: Any = None,
+        chat: Any = None,
     ) -> dict[str, Any]:
         kwargs: dict[str, Any] = {
             "files": files or None,
@@ -242,6 +252,14 @@ class WebAPIClient(BaseGeminiClient):
             kwargs["tool"] = tool
         if image_options:
             kwargs["image_options"] = image_options
+        if video_options:
+            kwargs["video_options"] = video_options
+        if music_options:
+            kwargs["music_options"] = music_options
+        if skills:
+            kwargs["skills"] = skills
+        if chat is not None:
+            kwargs["chat"] = chat
         return kwargs
 
     async def generate_content(
@@ -254,6 +272,10 @@ class WebAPIClient(BaseGeminiClient):
         thinking_level: str | None = None,
         tool: str | None = None,
         image_options: dict[str, Any] | None = None,
+        video_options: dict[str, Any] | None = None,
+        music_options: dict[str, Any] | None = None,
+        skills: Any = None,
+        chat: Any = None,
     ) -> GenerationResult:
         kwargs = self._build_gen_kwargs(
             files=files,
@@ -262,18 +284,42 @@ class WebAPIClient(BaseGeminiClient):
             thinking_level=thinking_level,
             tool=tool,
             image_options=image_options,
+            video_options=video_options,
+            music_options=music_options,
+            skills=skills,
+            chat=chat,
         )
         output = await self._client.generate_content(prompt, **kwargs)
         text = (getattr(output, "text", "") or "").strip()
         thoughts = getattr(output, "thoughts", None)
         images = list(getattr(output, "images", None) or [])
+        videos = list(getattr(output, "videos", None) or [])
+        media = list(getattr(output, "media", None) or [])
+        citations = list(getattr(output, "citations", None) or [])
+        canvas_artifacts = list(getattr(output, "canvas_artifacts", None) or [])
+        deep_research_plan = getattr(output, "deep_research_plan", None)
+        deep_research_document = getattr(output, "deep_research_document", None)
         metadata = list(getattr(output, "metadata", None) or [])
-        if text and not images and looks_like_upstream_refusal(text):
+        has_rich_output = bool(
+            images
+            or videos
+            or media
+            or canvas_artifacts
+            or deep_research_plan
+            or deep_research_document
+        )
+        if text and not has_rich_output and looks_like_upstream_refusal(text):
             raise UpstreamRefusalError(text)
         return GenerationResult(
             text=text,
             thoughts=thoughts,
             images=images,
+            videos=videos,
+            media=media,
+            citations=citations,
+            canvas_artifacts=canvas_artifacts,
+            deep_research_plan=deep_research_plan,
+            deep_research_document=deep_research_document,
             metadata=metadata,
         )
 
@@ -287,6 +333,10 @@ class WebAPIClient(BaseGeminiClient):
         thinking_level: str | None = None,
         tool: str | None = None,
         image_options: dict[str, Any] | None = None,
+        video_options: dict[str, Any] | None = None,
+        music_options: dict[str, Any] | None = None,
+        skills: Any = None,
+        chat: Any = None,
     ) -> AsyncIterator[StreamChunk]:
         kwargs = self._build_gen_kwargs(
             files=files,
@@ -295,6 +345,10 @@ class WebAPIClient(BaseGeminiClient):
             thinking_level=thinking_level,
             tool=tool,
             image_options=image_options,
+            video_options=video_options,
+            music_options=music_options,
+            skills=skills,
+            chat=chat,
         )
         async for chunk in self._client.generate_content_stream(prompt, **kwargs):
             yield StreamChunk(
@@ -303,5 +357,120 @@ class WebAPIClient(BaseGeminiClient):
                 text=getattr(chunk, "text", "") or "",
                 thoughts=getattr(chunk, "thoughts", None),
                 images=list(getattr(chunk, "images", None) or []),
+                videos=list(getattr(chunk, "videos", None) or []),
+                media=list(getattr(chunk, "media", None) or []),
+                citations=list(getattr(chunk, "citations", None) or []),
+                canvas_artifacts=list(getattr(chunk, "canvas_artifacts", None) or []),
                 metadata=list(getattr(chunk, "metadata", None) or []),
             )
+
+    # ---- High-level upstream wrappers (Chats / Skills / Deep Research) ----
+
+    def start_chat(self, **kwargs: Any) -> Any:
+        return self._client.start_chat(**kwargs)
+
+    def list_chats(self) -> list[Any]:
+        return list(self._client.list_chats() or [])
+
+    async def refresh_chats(self, recent: int = 26) -> list[Any]:
+        fetch = getattr(self._client, "_fetch_recent_chats", None)
+        if callable(fetch):
+            await fetch(recent=recent)
+        return self.list_chats()
+
+    @property
+    def last_polled_cid(self) -> str | None:
+        return getattr(self._client, "_last_polled_cid", None)
+
+    def clear_last_polled_cid(self) -> None:
+        self._client._last_polled_cid = None
+
+    async def read_chat(self, cid: str, limit: int = 10) -> Any:
+        return await self._client.read_chat(cid, limit=limit)
+
+    async def delete_chat(self, cid: str) -> None:
+        await self._client.delete_chat(cid)
+
+    async def fetch_latest_chat_response(
+        self,
+        cid: str,
+        limit: int = 10,
+        match: Any = None,
+    ) -> Any:
+        return await self._client.fetch_latest_chat_response(cid, limit=limit, match=match)
+
+    async def fetch_skills(self) -> Any:
+        return await self._client.fetch_skills()
+
+    async def create_skill(
+        self,
+        name: str,
+        *,
+        description: str = "",
+        instructions: str = "",
+        enabled: bool = True,
+    ) -> Any:
+        return await self._client.create_skill(
+            name=name,
+            description=description,
+            instructions=instructions,
+            enabled=enabled,
+        )
+
+    async def update_skill(
+        self,
+        skill_id: str,
+        *,
+        name: str | None = None,
+        description: str | None = None,
+        instructions: str | None = None,
+        enabled: bool | None = None,
+    ) -> Any:
+        return await self._client.update_skill(
+            skill_id,
+            name=name,
+            description=description,
+            instructions=instructions,
+            enabled=enabled,
+        )
+
+    async def delete_skill(self, skill_id: str) -> None:
+        await self._client.delete_skill(skill_id)
+
+    async def create_deep_research_plan(
+        self,
+        prompt: str,
+        *,
+        chat: Any = None,
+        model: Any = None,
+    ) -> Any:
+        return await self._client.create_deep_research_plan(prompt, chat=chat, model=model)
+
+    async def start_deep_research(
+        self,
+        plan: Any,
+        *,
+        chat: Any = None,
+        confirm_prompt: str | None = None,
+    ) -> Any:
+        return await self._client.start_deep_research(
+            plan,
+            chat=chat,
+            confirm_prompt=confirm_prompt,
+        )
+
+    async def wait_for_deep_research(
+        self,
+        plan: Any,
+        *,
+        poll_interval: float = 10.0,
+        timeout: float = 600.0,
+    ) -> Any:
+        return await self._client.wait_for_deep_research(
+            plan,
+            poll_interval=poll_interval,
+            timeout=timeout,
+        )
+
+    async def fetch_deep_research_document(self, cid: str, limit: int = 10) -> Any:
+        return await self._client.fetch_deep_research_document(cid, limit=limit)

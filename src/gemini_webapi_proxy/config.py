@@ -88,6 +88,9 @@ class Settings(BaseSettings):
     # -- Behaviour --------------------------------------------------------
     chat_timeout: float = 180.0
     image_timeout: float = 300.0
+    video_timeout: float = 600.0
+    music_timeout: float = 300.0
+    research_timeout: float = 600.0
     init_timeout: float = 120.0
     probe_on_start: bool = False
     probe_models: bool = True
@@ -98,6 +101,7 @@ class Settings(BaseSettings):
     data_dir: Path = DEFAULT_DATA_DIR
     registry_file: str = DEFAULT_REGISTRY_FILE
     accounts_file: str = "accounts.json"
+    job_ttl_seconds: int = 86400
 
     # -- Multi-account cookie pool ----------------------------------------
     account_cooldown_seconds: float = 300.0
@@ -142,6 +146,10 @@ class Settings(BaseSettings):
     @property
     def accounts_path(self) -> Path:
         return self.data_dir / self.accounts_file
+
+    @property
+    def artifacts_dir(self) -> Path:
+        return self.data_dir / "artifacts"
 
     @property
     def gemini_cookies(self) -> dict[str, str]:

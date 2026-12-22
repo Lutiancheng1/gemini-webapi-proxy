@@ -41,6 +41,12 @@ class GenerationResult:
     text: str = ""
     thoughts: str | None = None
     images: list[Any] = field(default_factory=list)
+    videos: list[Any] = field(default_factory=list)
+    media: list[Any] = field(default_factory=list)
+    citations: list[Any] = field(default_factory=list)
+    canvas_artifacts: list[Any] = field(default_factory=list)
+    deep_research_plan: Any = None
+    deep_research_document: Any = None
     metadata: list[str] = field(default_factory=list)
 
 
@@ -53,6 +59,10 @@ class StreamChunk:
     text: str = ""
     thoughts: str | None = None
     images: list[Any] = field(default_factory=list)
+    videos: list[Any] = field(default_factory=list)
+    media: list[Any] = field(default_factory=list)
+    citations: list[Any] = field(default_factory=list)
+    canvas_artifacts: list[Any] = field(default_factory=list)
     metadata: list[str] = field(default_factory=list)
 
 
@@ -89,6 +99,10 @@ class BaseGeminiClient(ABC):
         thinking_level: str | None = None,
         tool: str | None = None,
         image_options: dict[str, Any] | None = None,
+        video_options: dict[str, Any] | None = None,
+        music_options: dict[str, Any] | None = None,
+        skills: Any = None,
+        chat: Any = None,
     ) -> GenerationResult: ...
 
     @abstractmethod
@@ -102,4 +116,8 @@ class BaseGeminiClient(ABC):
         thinking_level: str | None = None,
         tool: str | None = None,
         image_options: dict[str, Any] | None = None,
+        video_options: dict[str, Any] | None = None,
+        music_options: dict[str, Any] | None = None,
+        skills: Any = None,
+        chat: Any = None,
     ) -> AsyncIterator[StreamChunk]: ...

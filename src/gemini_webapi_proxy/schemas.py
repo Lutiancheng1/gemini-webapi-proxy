@@ -60,6 +60,7 @@ class ImageGenerationRequest(BaseModel):
     n: int = 1
     size: str | None = "1024x1024"
     aspect_ratio: str | None = None
+    output_format: Literal["image", "gif"] | None = None
     response_format: Literal["url", "b64_json"] | None = "b64_json"
     # Studio OpenAI-compatible reference images: a data URL or http(s) URL array
     image: list[str] | str | None = None
@@ -128,3 +129,148 @@ class PatchAccountRequest(BaseModel):
     persist: bool = True
 
     model_config = {"populate_by_name": True}
+
+
+# ---- Videos (Veo) ---------------------------------------------------------
+
+
+class VideoCreateRequest(BaseModel):
+    prompt: str = Field(..., min_length=1)
+    model: str = "gemini-veo"
+    aspect_ratio: Literal["16:9", "9:16"] | None = None
+    size: str | None = None  # OpenAI compat: 1280x720 -> 16:9, 720x1280 -> 9:16
+    output_format: Literal["video", "gif"] = Field(default="video", alias="format")
+    image: list[str] | str | None = None  # Optional reference image(s) for I2V
+    wait: bool = False
+    timeout: float | None = Field(default=None, gt=0, le=1800)
+
+    model_config = {"populate_by_name": True}
+
+
+class VideoJobResponse(BaseModel):
+    id: str
+    object: Literal["video"] = "video"
+    status: Literal["queued", "in_progress", "completed", "failed"]
+    created_at: int
+    completed_at: int | None = None
+    model: str
+    prompt: str
+    aspect_ratio: str = "16:9"
+    format: str = "video"
+    progress: int = 0
+    text: str | None = None
+    content_url: str | None = None
+    thumbnail_url: str | None = None
+    file_size_bytes: int | None = None
+    mime_type: str | None = None
+    error: dict[str, Any] | None = None
+
+
+class VideoListResponse(BaseModel):
+    object: Literal["list"] = "list"
+    data: list[VideoJobResponse]
+
+
+# ---- Music (Lyria) --------------------------------------------------------
+
+
+class MusicCreateRequest(BaseModel):
+    prompt: str = Field(..., min_length=1)
+    model: str = "gemini-lyria"
+    duration: Literal["short", "standard"] | None = None
+    vocals: Literal["custom", "lyrics", "instrumental"] | None = None
+    genre: str | None = None
+    download_type: Literal["audio", "video", "both"] = "both"
+    wait: bool = False
+    timeout: float | None = Field(default=None, gt=0, le=900)
+
+
+class MusicJobResponse(BaseModel):
+    id: str
+    object: Literal["music"] = "music"
+    status: Literal["queued", "in_progress", "completed", "failed"]
+    created_at: int
+    completed_at: int | None = None
+    model: str
+    prompt: str
+    options: dict[str, Any] = Field(default_factory=dict)
+    progress: int = 0
+    text: str | None = None
+    audio_url: str | None = None
+    video_url: str | None = None
+    thumbnail_url: str | None = None
+    audio_size_bytes: int | None = None
+    video_size_bytes: int | None = None
+    error: dict[str, Any] | None = None
+
+
+class MusicListResponse(BaseModel):
+    object: Literal["list"] = "list"
+    data: list[MusicJobResponse]
+
+
+# ---- Deep Research --------------------------------------------------------
+
+
+class CitationObject(BaseModel):
+    id: int
+    title: str | None = None
+    url: str | None = None
+    favicon: str | None = None
+
+
+class ResearchCreateRequest(BaseModel):
+    prompt: str = Field(..., min_length=1)
+    model: str = "gemini-deep-research"
+    auto_confirm: bool = True
+    poll_interval: float = Field(default=10.0, ge=2.0, le=60.0)
+    timeout: float | None = Field(default=None, gt=0, le=1800)
+    wait: bool = False
+
+
+class ResearchConfirmRequest(BaseModel):
+    confirm_prompt: str | None = None
+
+
+class ResearchJobResponse(BaseModel):
+    id: str
+    object: Literal["research"] = "research"
+    status: Literal[
+        "queued",
+        "planning",
+        "awaiting_confirmation",
+        "in_progress",
+        "completed",
+        "failed",
+    ]
+    created_at: int
+    completed_at: int | None = None
+    model: str
+    prompt: str
+    cid: str | None = None
+    plan: dict[str, Any] | None = None
+    report: str | None = None
+    citations: list[CitationObject] = Field(default_factory=list)
+    error: dict[str, Any] | None = None
+
+
+class ResearchListResponse(BaseModel):
+    object: Literal["list"] = "list"
+    data: list[ResearchJobResponse]
+
+
+# ---- Skills (Gems) --------------------------------------------------------
+
+
+class SkillCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    description: str = ""
+    instructions: str = ""
+    enabled: bool = True
+
+
+class SkillUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = None
+    instructions: str | None = None
+    enabled: bool | None = None

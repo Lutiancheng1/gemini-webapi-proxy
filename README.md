@@ -2,7 +2,7 @@
 
 # 🌐 Gemini WebAPI Proxy
 
-**OpenAI-compatible reverse-engineered gateway to Google Gemini Web (chat + image gen).**
+**OpenAI-compatible all-in-one reverse-engineered gateway to Google Gemini Web (Chat, Image/Edit/GIF, Veo Video, Lyria Music, Deep Research, Search & Canvas, Chats/Skills, and built-in Admin Console).**
 Drop-in `base_url` replacement for any OpenAI client — **no API key, reuses your browser login**.
 
 [![Release](https://img.shields.io/github/v/release/Lutiancheng1/gemini-webapi-proxy)](https://github.com/Lutiancheng1/gemini-webapi-proxy/releases)
@@ -75,14 +75,15 @@ client — without copy-pasting prompts into the web UI.
 ## ✨ Features
 
 - **Drop-in OpenAI API** — point any OpenAI client (Python SDK, OpenAI CLI, ChatBox, NextChat, LobeChat, Outsider Studio, …) at `http://localhost:4982/openai`
-- **Gemini 4 & streaming chat completions** — supports both SSE streaming (`stream=true`) and non-streaming JSON, `reasoning_effort` (`low`/`medium`/`high`) with `reasoning_content`, multi-turn, temporary mode, and reference images
-- **Native image generation** — uses Gemini's native `tool="image"` + aspect ratio mapping (`size` -> `1:1`/`16:9`/`9:16`/`4:3`/`3:4`), returning base64 only (no CDN URL leakage)
-- **Full Cookie header & hot reload** — desktop browser (Firefox/Safari/Chrome/…), full `GOP_GEMINI_COOKIES_RAW` env var, Netscape/header file, multi-account `GOP_AUTH_USER`, and zero-downtime `POST /admin/cookies` reload
+- **Gemini 4 & streaming chat completions** — supports SSE streaming (`stream=true`) and non-streaming JSON, `reasoning_effort` (`low`/`medium`/`high`) with `reasoning_content`, multimodal file inputs (images/PDF/audio/video), server-side `chat_id` continuation, and temporary mode
+- **Video generation (Veo)** — async OpenAI-style `POST /openai/v1/videos`, `GET /openai/v1/videos/{id}`, `GET /openai/v1/videos/{id}/content` (text-to-video, image-to-video, `16:9`/`9:16`, MP4/GIF + thumbnail, automatic slow-turn recovery & quota failover)
+- **Music generation (Lyria)** — `POST /openai/v1/audio/music`, `GET /openai/v1/audio/music/{id}`, `GET /openai/v1/audio/music/{id}/content` (configurable `duration`, `vocals`, `genre`, MP3/MP4 download)
+- **Deep Research, Search & Canvas** — async `POST /openai/v1/research` (+ plan confirmation) and virtual chat models (`gemini-deep-research`, `gemini-search`, `gemini-canvas`) with structured citations & Canvas artifacts
+- **Full Image suite** — `POST /openai/v1/images/generations` (`aspect_ratio`, `output_format="gif"`, reference images) and `POST /openai/v1/images/edits` (multipart/JSON image-to-image editing), returning base64 only
+- **Server-side Chats & Skills (Gems)** — `GET/DELETE /openai/v1/chats` and CRUD `/openai/v1/skills`
+- **Built-in Web Admin Console (`/admin/ui`)** — zero-CDN single-page dashboard for multi-account pool management, cookie hot-reload, and an interactive multimodal playground
+- **Multi-account Cookie Pool & Circuit Breaker** — round-robin / priority failover across multiple accounts with automatic cooldown on quota (`1053` / `429`) or auth errors
 - **One-command Docker** — Node 22 + Python 3.12 + shared Chromium (`processSession` BotGuard sidecar ready), `docker compose up -d`
-- **Multi-fallback image download** — library save (domain-isolated) -> httpx -> Playwright Chromium
-- **Accurate error mapping** — upstream refusals mapped to HTTP 403, quota/rate limits to HTTP 429, auth errors to HTTP 401
-- **Optional API key & CORS** — `GOP_API_KEY=...` enables Bearer auth; `GOP_CORS_ORIGINS` configures CORS
-- **Dynamic Gemini 4 model registry** — discovers `gemini-auto`, `gemini-hydrogen`, `gemini-neon`, `gemini-carbon`, while keeping legacy aliases (`gemini-3-flash`, `gemini-3-pro`, `gemini-2.5-*-image`) working transparently
 
 ## 🚀 Quick Start
 
@@ -194,6 +195,18 @@ The proxy always returns `b64_json` (never Google CDN URLs) because most
 downstream clients can't fetch `lh3.googleusercontent.com/...` directly.
 See [docs/api.md](docs/api.md#reference-images) and
 [docs/downloaders.md](docs/downloaders.md) for the download chain.
+
+### Full-suite endpoints overview
+
+| Capability | Endpoint / Virtual Model | Notes |
+|------------|--------------------------|-------|
+| **Admin Console & Playground** | `GET /admin/ui` (`/` redirects here) | Multi-account pool, Cookie hot-reload, interactive Chat / Image / Video / Music / Deep Research playground |
+| **Video (Veo)** | `POST /openai/v1/videos` · `GET /openai/v1/videos/{id}` · `GET /openai/v1/videos/{id}/content` | Text-to-video, image-to-video, `aspect_ratio` (`16:9`/`9:16`), `format` (`video`/`gif`) |
+| **Music (Lyria)** | `POST /openai/v1/audio/music` · `GET /openai/v1/audio/music/{id}` · `GET /openai/v1/audio/music/{id}/content` | `duration`, `vocals`, `genre`; outputs MP3/MP4 |
+| **Deep Research** | `POST /openai/v1/research` · `POST /openai/v1/research/{id}/confirm` · `model="gemini-deep-research"` | Auto-plan, confirm, poll, and return full cited report |
+| **Image Edit / GIF** | `POST /openai/v1/images/edits` · `POST /openai/v1/images/generations` | Multipart/JSON editing, `aspect_ratio`, `output_format="gif"` |
+| **Search & Canvas** | `model="gemini-search"` · `model="gemini-canvas"` | Native Google Search with citations & Canvas artifacts in `/chat/completions` |
+| **Chats & Skills (Gems)** | `GET/DELETE /openai/v1/chats` · `GET/POST/PATCH/DELETE /openai/v1/skills` | Server-side conversation history & Gems management |
 
 ## ⚙️ Configuration
 
