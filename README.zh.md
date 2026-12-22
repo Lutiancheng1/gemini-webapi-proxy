@@ -38,14 +38,10 @@ Gemini Web 的人用** —— 浏览器里登录就有免费每日额度,想把�
 从任何 OpenAI 风格客户端(脚本、LobeChat、NextChat、Outsider Studio …)用上,
 不用反复复制粘贴 prompt 到网页。
 
-- **无需 API Key,无需付费。** 复用你现有的 Gemini Web 登录态
-  (Safari Cookie / 环境变量 / cookies.txt)
-- **一个服务,所有 OpenAI 客户端通用。** OpenAI Python SDK、LobeChat、
-  NextChat、ChatBox 或者你自己的脚本,都指向
-  `http://localhost:4982/openai` 就能用
-- **出图也能用。** 强制返回 base64 PNG/JPEG,下游客户端不用折腾
-  Google CDN 跳转链
-- **Docker 一行起。** 长驻容器,自动重启,macOS 主机自动同步 Safari Cookie
+- **无需 API Key，无需付费。** 复用你现有的 Gemini Web 登录态（完整 Cookie Header / 桌面浏览器 Cookie / 多账号 Cookie 池）。
+- **一个服务，所有 OpenAI 客户端通用。** OpenAI Python SDK、Cherry Studio、OpenWebUI、LobeChat、NextChat、ChatBox 或自写脚本，直接指向 `http://localhost:4982/openai` 即可接入。
+- **全套 Gemini Web 多模态能力。** 不止对话和 base64 生图/改图，还完整解锁 **Veo 视频生成**、**Lyria 音乐生成**、**Deep Research 深度研究**、**联网搜索（附引用）**、**Canvas**、**多模态文件输入**、**服务端 Chats/Skills 管理**，并自带 **Web 可视化管理台（`/admin/ui`）**。
+- **多账号池容灾 + Docker 一键常驻。** 支持轮询/优先级切号、配额（`1053`/`429`）与认证失效自动熔断冷却、无重启热更新 Cookie。
 
 > **免责声明**:本项目与 Google 无关。底层依赖
 > [`gemini-webapi`](https://github.com/HanaokaYuzu/Gemini-API),该库是
@@ -223,46 +219,49 @@ pathlib.Path("out.png").write_bytes(base64.b64decode(img.data[0].b64_json))
 | `GOP_HTTP_PROXY` | _(空)_ | 填 `auto` 自动识别本机系统代理及标准 Clash (`7890`) / Clash Verge (`7897`) 等端口，也可手动填写如 `http://127.0.0.1:7890`，留空或填 `none` 为直连 |
 | `GOP_VERIFY_SSL` | `true` | 本机走 MITM 抓包/自定义证书代理时设为 `false` |
 | `GOP_ENABLE_STREAM` | `true` | 是否开启 SSE 流式输出（`stream=true`） |
-| `GOP_CHAT_TIMEOUT` | `180` | 秒 |
-| `GOP_IMAGE_TIMEOUT` | `300` | 秒 |
-| `GOP_INIT_TIMEOUT` | `120` | 秒 |
+| `GOP_CHAT_TIMEOUT` | `180` | 单次对话超时（秒） |
+| `GOP_IMAGE_TIMEOUT` | `300` | 单次生图/改图超时（秒） |
+| `GOP_VIDEO_TIMEOUT` | `600` | Veo 视频生成与慢任务轮询恢复超时（秒） |
+| `GOP_MUSIC_TIMEOUT` | `300` | Lyria 音乐生成与下载超时（秒） |
+| `GOP_RESEARCH_TIMEOUT` | `600` | Deep Research 计划与深度研究超时（秒） |
+| `GOP_INIT_TIMEOUT` | `120` | 客户端初始化超时（秒） |
+| `GOP_JOB_TTL_SECONDS` | `86400` | 异步任务记录与本地媒体文件保留时间（秒） |
+| `GOP_ACCOUNT_STRATEGY` | `round_robin` | 多账号池策略：`round_robin`（轮询）或 `priority`（优先级） |
+| `GOP_ACCOUNT_COOLDOWN_SECONDS` | `300` | 触发配额（`1053`/`429`）或瞬时错误后的熔断冷却时间（秒） |
+| `GOP_ACCOUNT_AUTH_COOLDOWN_SECONDS` | `1800` | 触发 `UNAUTHENTICATED`/Cookie 过期后的熔断冷却时间（秒） |
 | `GOP_PROBE_ON_START` | `false` | 启动时探测模型 |
 | `GOP_LOG_FORMAT` | `console` | `console`(开发)/ `json`(容器) |
 | `GOP_LOG_LEVEL` | `INFO` | `DEBUG`/`INFO`/`WARNING`/`ERROR`/`CRITICAL` |
-| `GOP_DATA_DIR` | `./data` | 模型注册表所在目录 |
+| `GOP_DATA_DIR` | `./data` | `accounts.json`、`model_registry.json` 与 `artifacts/` 所在目录 |
 
 完整列表见 [docs/configuration.md](docs/configuration.md)。
 
 ## 🏗 架构
 
 ```
-┌─────────────── FastAPI (uvicorn) ───────────────┐
-│  /health    /ready                              │
-│  /openai/v1/models  /openai/v1/chat/completions │
-│  /openai/v1/images/generations  /admin/probe-models │
-│                                                 │
-│  ┌─────────────┐   ┌──────────────────┐         │
-│  │ Cookie      │ → │ GeminiClient pool│ → gemini-webapi
-│  │ Source      │   │ (lazy singleton) │         │
-│  └─────────────┘   └──────────────────┘         │
-│                                                 │
-│  ┌────────────────────────── Image download ──┐ │
-│  │ Playwright Chromium  →  httpx  →  curl_cffi │ │
-│  │ →  gemini-webapi library save (last resort)│ │
-│  └────────────────────────────────────────────┘ │
-└────────────────────────────────────────────────┘
+┌─────────────────────────── FastAPI (uvicorn) ───────────────────────────┐
+│  /health  /ready  /admin/ui（内置 Web 管理台 & 多模态 Playground）      │
+│  /openai/v1/models   /openai/v1/chat/completions（SSE / Search / Canvas）│
+│  /openai/v1/images/{generations,edits}   /openai/v1/videos（Veo）       │
+│  /openai/v1/audio/music（Lyria）         /openai/v1/research            │
+│  /openai/v1/chats    /openai/v1/skills   /admin/{accounts,cookies,usage}│
+│                                                                         │
+│  ┌──────────────┐   ┌────────────────────────┐   ┌───────────────────┐  │
+│  │ Cookie 来源   │ → │ 多账号 Cookie 池 &      │ → │ gemini-webapi     │  │
+│  │ 浏览器/Env/文件│   │ 熔断冷却故障切换路由器   │   │ (processSession + │  │
+│  └──────────────┘   └────────────────────────┘   │  BotGuard sidecar)│  │
+│                                                  └───────────────────┘  │
+│  ┌───────────────────── 异步 JobStore & 媒体容灾流水线 ───────────────┐ │
+│  │ 慢任务服务端 read_chat 轮询恢复 + 多通道 CDN 下载链                 │ │
+│  │ (curl_cffi / httpx / Playwright Chromium / library-save 兜底)      │ │
+│  └────────────────────────────────────────────────────────────────────┘ │
+└─────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **可插拔 Cookie 来源**(`gemini_webapi_proxy.cookies`) —— 继承
-  `BaseCookieSource` + 注册即可新增
-- **可插拔图片下载器**(`gemini_webapi_proxy.downloaders`) —— 每个下载器
-  都是一个小类,通过 `GOP_DOWNLOADER_CHAIN` 调整顺序
-- **可插拔 Gemini 客户端**(`gemini_webapi_proxy.client`) —— 当前实现包了
-  `gemini-webapi`;未来后端只需实现 `BaseGeminiClient`
-- **精选模型注册表**(`gemini_webapi_proxy.client.registry`) —— 固定
-  暴露 2 个对话(`gemini-3-flash`、`gemini-3-pro`)和 2 个出图别名
-  (`gemini-2.5-flash-image`、`gemini-2.5-pro-image`)。反向别名索引加了
-  守卫,避免请求 `gemini-3-pro` 时被图像别名意外吞掉。
+- **可插拔 Cookie 来源**（`gemini_webapi_proxy.cookies`）—— 支持浏览器、环境变量、文件及热更新多账号池（`data/accounts.json`）。
+- **多账号池与熔断切换**（`gemini_webapi_proxy.client.account_pool`）—— 轮询/优先级路由，遇到配额耗尽（`1053`/`429`）、拒答或认证失效自动冷却并无缝切号。
+- **统一异步任务引擎**（`gemini_webapi_proxy.services.jobs`）—— 管理 Veo / Lyria / Deep Research 长耗时任务与本地产物，当 `processSession` 提前断开时自动切入服务端 `read_chat` 轮询恢复。
+- **动态模型与虚拟工具注册表**（`gemini_webapi_proxy.client.registry`）—— 自动发现 Gemini 4 真实模型（`gemini-auto`、`gemini-hydrogen`、`gemini-neon`、`gemini-carbon`），保持旧别名平滑兼容，并暴露虚拟工具模型（`gemini-veo`、`gemini-lyria`、`gemini-deep-research`、`gemini-search`、`gemini-canvas`）。
 
 完整数据流(cookie 引导 → registry sync → 请求 → RPC → 下载链 → b64
 响应)见 [docs/architecture.md](docs/architecture.md)。
@@ -280,11 +279,17 @@ pathlib.Path("out.png").write_bytes(base64.b64decode(img.data[0].b64_json))
 
 ## 🛣 路线图
 
-- [x] **流式对话补全**（SSE）—— 已在 `v0.2.0` 实现
-- [x] **Cookie 无重启热更新（`POST /admin/cookies`）** —— 已在 `v0.2.0` 实现
-- [ ] **更多 Gemini 后端** —— 官方 Gemini API、第三方代理
+- [x] **流式对话补全（SSE）与思考链 `reasoning_content`** —— 已在 `v0.2.0` 实现
+- [x] **Cookie 无重启热更新（`POST /admin/cookies`）与本地代理自动探测** —— 已在 `v0.2.0`–`v0.2.1` 实现
+- [x] **多账号 Cookie 池与熔断冷却自动切号（`/admin/accounts`）** —— 已实现
+- [x] **Veo 视频生成（`/openai/v1/videos`，文/图生视频、MP4/GIF、慢任务轮询恢复）** —— 已实现
+- [x] **Lyria 音乐生成（`/openai/v1/audio/music`，MP3/MP4）** —— 已实现
+- [x] **Deep Research（`/openai/v1/research` + `gemini-deep-research`）、联网搜索与 Canvas（`gemini-search`、`gemini-canvas`）** —— 已实现
+- [x] **图生图改图（`/openai/v1/images/edits`）、多模态文件输入、服务端 Chats & Skills 完整 CRUD** —— 已实现
+- [x] **内置零外部 CDN 依赖的 Web 管理控制台与多模态 Playground（`/admin/ui`）** —— 已实现
+- [ ] **持久化任务存储（SQLite/Redis）** —— 支持容器重启后保留进行中的长耗时任务状态
 - [ ] **按模型限流** —— token-bucket per model id
-- [ ] **Prometheus `/metrics` 端点**
+- [ ] **Prometheus `/metrics` 端点** —— 暴露耗时、错误率与各账号剩余配额指标
 
 ## 🧪 开发
 

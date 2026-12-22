@@ -56,7 +56,10 @@ See [cookie-sources.md](cookie-sources.md) for exporting cookies from a browser.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `GOP_CHAT_TIMEOUT` | `180` | Seconds for a single chat completion (non-stream or total stream deadline). |
-| `GOP_IMAGE_TIMEOUT` | `300` | Seconds for a single image generation + download. |
+| `GOP_IMAGE_TIMEOUT` | `300` | Seconds for a single image generation/edit + download. |
+| `GOP_VIDEO_TIMEOUT` | `600` | Seconds for Veo video generation + server-side slow-turn polling recovery. |
+| `GOP_MUSIC_TIMEOUT` | `300` | Seconds for Lyria music generation + audio/video download. |
+| `GOP_RESEARCH_TIMEOUT` | `600` | Seconds for Deep Research planning and report completion. |
 | `GOP_INIT_TIMEOUT` | `120` | Seconds for the first-time Gemini client init (including BotGuard warmup). |
 
 ## Behaviour
@@ -69,12 +72,17 @@ See [cookie-sources.md](cookie-sources.md) for exporting cookies from a browser.
 | `GOP_PROBE_MODELS` | `true` | Allow probing via `POST /admin/probe-models`. |
 | `GOP_WEBAPI_MAX_RETRY` | `1` | Maximum automatic retries for `gemini-webapi`'s RPC layer. |
 
-## Data and storage
+## Data, Jobs & Multi-Account Cookie Pool
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `GOP_DATA_DIR` | `./data` | Directory for `model_registry.json` and hot-reloaded `runtime.env`. |
+| `GOP_DATA_DIR` | `./data` | Directory for `accounts.json`, `model_registry.json`, `runtime.env`, and `artifacts/`. |
 | `GOP_REGISTRY_FILE` | `model_registry.json` | File name within `GOP_DATA_DIR`. |
+| `GOP_ACCOUNTS_FILE` | `accounts.json` | Multi-account cookie pool file within `GOP_DATA_DIR` (stored with mode `0600`). |
+| `GOP_JOB_TTL_SECONDS` | `86400` | Retention duration in seconds for async Veo / Lyria / Deep Research jobs and downloaded artifacts. |
+| `GOP_ACCOUNT_STRATEGY` | `round_robin` | Account selection strategy when >=2 accounts exist (`round_robin` or `priority`). |
+| `GOP_ACCOUNT_COOLDOWN_SECONDS` | `300` | Circuit-breaker cooldown in seconds after quota (`1053` / `429`), refusal, or transient errors. |
+| `GOP_ACCOUNT_AUTH_COOLDOWN_SECONDS` | `1800` | Circuit-breaker cooldown in seconds after `UNAUTHENTICATED` / expired cookies. |
 
 ## Downloader chain
 

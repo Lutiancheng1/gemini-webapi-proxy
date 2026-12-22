@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "gemini-webapi-proxy"
 dynamic = ["version"]
-description = "OpenAI-compatible API gateway for Google Gemini Web (powered by gemini-webapi)"
+description = "All-in-one OpenAI-compatible gateway for Google Gemini Web: Chat, Image/Edit, Veo Video, Lyria Music, Deep Research, Search/Canvas, Multi-Account Pool & Web Console"
 readme = "README.md"
 license = "GPL-3.0-or-later"
 requires-python = ">=3.11"
@@ -20,6 +20,11 @@ keywords = [
   "fastapi",
   "llm",
   "image-generation",
+  "video-generation",
+  "music-generation",
+  "veo",
+  "lyria",
+  "deep-research",
 ]
 classifiers = [
   "Development Status :: 4 - Beta",

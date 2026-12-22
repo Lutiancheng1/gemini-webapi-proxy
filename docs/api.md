@@ -10,11 +10,19 @@ Base：`http://localhost:4982`（OpenAI 客户端通常配置 `http://localhost:
 |------|------|------|
 | GET | `/health` | 存活检查 |
 | GET | `/ready` | 就绪检查（触发/验证 Gemini 客户端初始化） |
-| GET | `/openai/v1/models` | 动态发现的 Gemini 4 模型列表 + 稳定出图别名 |
-| POST | `/openai/v1/chat/completions` | 对话补全（支持 `stream=false` 与 SSE `stream=true`、`reasoning_effort`、参考图） |
-| POST | `/openai/v1/images/generations` | 文生图 / 参考图生图（原生 `tool="image"` + 宽高比映射，强制返回 `b64_json`） |
+| GET | `/admin/ui` | 内置零 CDN Web 管理台与多模态 Playground（`/` 自动跳转） |
+| GET | `/openai/v1/models` | 动态发现的 Gemini 4 模型 + 兼容出图别名 + 5 个虚拟工具模型 |
+| POST | `/openai/v1/chat/completions` | 对话补全（SSE 流式/非流式、`reasoning_effort`、多模态文件附件、`chat_id` 续接、Search/Canvas/Deep Research） |
+| POST | `/openai/v1/images/generations` | 文生图 / 参考图生图（`size`/`aspect_ratio`、`output_format="gif"`，强制返回 `b64_json`） |
+| POST | `/openai/v1/images/edits` | 图生图 / 改图（支持 `multipart/form-data` 上传与 JSON `image` URL/data URL） |
+| POST / GET / DELETE | `/openai/v1/videos` · `/{id}` · `/{id}/content` | Veo 文生视频 / 图生视频（`16:9`/`9:16`、`video`/`gif`，支持慢任务轮询恢复与 1053 切号） |
+| POST / GET / DELETE | `/openai/v1/audio/music` · `/{id}` · `/{id}/content` | Lyria AI 音乐生成（别名 `POST /openai/v1/music/generations`，支持 `duration`/`vocals`/`genre`，输出 MP3/MP4） |
+| POST / GET / DELETE | `/openai/v1/research` · `/{id}` · `/{id}/confirm` | Deep Research 深度研究（生成计划、确认执行、轮询获取带引用完整报告） |
+| GET / DELETE | `/openai/v1/chats` · `/{cid}` | 列出、读取或删除 Gemini 服务端会话 |
+| GET / POST / PATCH / DELETE | `/openai/v1/skills` · `/{skill_id}` | 管理自定义 Gemini Skills (Gems)，支持部分字段 `PATCH` 更新 |
+| GET / POST / PATCH / DELETE | `/admin/accounts` · `/{id}` · `/{id}/probe` | 多账号 Cookie 池 CRUD、状态探测与熔断冷却重置 |
 | POST | `/admin/cookies` | 无重启热更新完整 Cookie Header 与 `auth_user`（可选持久化到 `data/runtime.env`） |
-| GET | `/admin/usage` | 查询账号状态、风控状态、额度信息与当前活跃模型 |
+| GET | `/admin/usage` | 查询账号状态、风控状态、额度信息、活跃模型与账号池摘要 |
 | POST | `/admin/probe-models` | 重新探测并刷新模型注册表 |
 
 ## 对话示例（非流式）
@@ -63,6 +71,52 @@ curl -sS -m 300 -X POST http://localhost:4982/openai/v1/images/generations \
 ```
 
 `size`（如 `1024x1024`、`1792x1024`、`1024x1792`、`1024x768`、`768x1024`）或显式 `aspect_ratio` 会自动映射为 Gemini 原生比例（`1:1`、`16:9`、`9:16`、`4:3`、`3:4`）。响应 `data[0].b64_json` 为 PNG/JPEG base64，`url` 字段不会下发。
+
+## 改图（Image Edits）示例
+
+```bash
+curl -sS -m 300 -X POST http://localhost:4982/openai/v1/images/edits \
+  -F "model=gemini-auto" \
+  -F "prompt=Change the red apple to emerald green glass" \
+  -F "image=@apple.png"
+```
+
+## Veo 视频生成示例
+
+```bash
+# 1. 提交异步任务（支持传 image 做图生视频，format 可选 video / gif）
+curl -sS -X POST http://localhost:4982/openai/v1/videos \
+  -H "Content-Type: application/json" \
+  -d '{"prompt":"A slow cinematic pan over a Kyoto zen garden","aspect_ratio":"16:9","format":"video","wait":false}'
+
+# 2. 轮询进度 & 下载 MP4
+curl -sS http://localhost:4982/openai/v1/videos/<video_id>
+curl -sS -o out.mp4 http://localhost:4982/openai/v1/videos/<video_id>/content
+```
+
+## Lyria 音乐生成示例
+
+```bash
+curl -sS -X POST http://localhost:4982/openai/v1/audio/music \
+  -H "Content-Type: application/json" \
+  -d '{"prompt":"Calm lo-fi piano beat with warm vinyl crackle","duration":"short","vocals":"instrumental","wait":false}'
+
+curl -sS -o out.mp3 http://localhost:4982/openai/v1/audio/music/<job_id>/content
+```
+
+## Deep Research 示例
+
+```bash
+# 方式 A：异步任务（先生成计划，再确认执行）
+curl -sS -X POST http://localhost:4982/openai/v1/research \
+  -H "Content-Type: application/json" \
+  -d '{"prompt":"Compare SQLite WAL mode vs DuckDB in 2026","auto_confirm":false,"wait":true}'
+
+curl -sS -X POST http://localhost:4982/openai/v1/research/<job_id>/confirm \
+  -H "Content-Type: application/json" -d '{"wait":false}'
+
+# 方式 B：在任意 OpenAI 聊天客户端直接选择虚拟模型 gemini-deep-research
+```
 
 ## 热更新 Cookie 示例
 

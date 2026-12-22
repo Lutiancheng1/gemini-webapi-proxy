@@ -38,14 +38,18 @@ proxy is for people who already have a Gemini Web session** (you log in via
 browser, free daily quota) and want to use that session from any OpenAI-style
 client — without copy-pasting prompts into the web UI.
 
-- **No API key, no payment.** Uses your existing Gemini Web login (Safari
-  cookies, env vars, or a cookies.txt).
-- **One server, every OpenAI client.** Point OpenAI Python SDK, LobeChat,
-  NextChat, ChatBox, or your own scripts at `http://localhost:4982/openai`.
-- **Image gen, not just chat.** Returns base64 PNG/JPEG so downstream
-  clients don't have to wrestle with Google's CDN redirects.
-- **Docker one-liner.** A long-running container with auto-restart and
-  cookie refresh via the macOS host's Safari.
+- **No API key, no payment.** Uses your existing Gemini Web login (full
+  Cookie header, desktop browser cookies, or multi-account cookie pool).
+- **One server, every OpenAI client.** Point OpenAI Python SDK, Cherry Studio,
+  OpenWebUI, LobeChat, NextChat, ChatBox, or your own scripts at
+  `http://localhost:4982/openai`.
+- **Full Gemini Web multimodal suite.** Beyond chat and base64 image gen/edit,
+  unlock **Veo video generation**, **Lyria music generation**, **Deep Research**,
+  **Google Search with citations**, **Canvas**, **multimodal file inputs**,
+  **server-side Chats/Skills**, and a built-in **Web Admin Console (`/admin/ui`)**.
+- **Multi-account pool + Docker one-liner.** Automatic round-robin/priority
+  failover with circuit-breaker cooldown (`1053` / `429` / auth errors) and
+  zero-downtime cookie hot-reload.
 
 > **Disclaimer:** This project is not affiliated with Google. It uses
 > [`gemini-webapi`](https://github.com/HanaokaYuzu/Gemini-API), a
@@ -230,11 +234,18 @@ are kept as legacy aliases for compatibility.
 | `GOP_ENABLE_STREAM` | `true` | enable SSE streaming (`stream=true`) on chat completions |
 | `GOP_CHAT_TIMEOUT` | `180` | seconds |
 | `GOP_IMAGE_TIMEOUT` | `300` | seconds |
+| `GOP_VIDEO_TIMEOUT` | `600` | seconds (Veo generation + server-side polling recovery) |
+| `GOP_MUSIC_TIMEOUT` | `300` | seconds (Lyria generation + media download) |
+| `GOP_RESEARCH_TIMEOUT` | `600` | seconds (Deep Research plan + execution) |
 | `GOP_INIT_TIMEOUT` | `120` | seconds |
+| `GOP_JOB_TTL_SECONDS` | `86400` | async job & artifact retention in seconds |
+| `GOP_ACCOUNT_STRATEGY` | `round_robin` | multi-account selection: `round_robin` or `priority` |
+| `GOP_ACCOUNT_COOLDOWN_SECONDS` | `300` | cooldown after quota (`1053` / `429`) or transient errors |
+| `GOP_ACCOUNT_AUTH_COOLDOWN_SECONDS` | `1800` | cooldown after `UNAUTHENTICATED` / expired cookies |
 | `GOP_PROBE_ON_START` | `false` | probe models at startup |
 | `GOP_LOG_FORMAT` | `console` | `console` (dev) or `json` (container) |
 | `GOP_LOG_LEVEL` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR` / `CRITICAL` |
-| `GOP_DATA_DIR` | `./data` | where the model registry file lives |
+| `GOP_DATA_DIR` | `./data` | where `accounts.json`, `model_registry.json`, and `artifacts/` live |
 
 See [docs/configuration.md](docs/configuration.md) for the full list and
 detailed semantics.
@@ -242,35 +253,38 @@ detailed semantics.
 ## 🏗 Architecture
 
 ```
-┌─────────────── FastAPI (uvicorn) ───────────────┐
-│  /health    /ready                              │
-│  /openai/v1/models  /openai/v1/chat/completions │
-│  /openai/v1/images/generations  /admin/probe-models │
-│                                                 │
-│  ┌─────────────┐   ┌──────────────────┐         │
-│  │ Cookie      │ → │ GeminiClient pool│ → gemini-webapi
-│  │ Source      │   │ (lazy singleton) │         │
-│  └─────────────┘   └──────────────────┘         │
-│                                                 │
-│  ┌────────────────────────── Image download ──┐ │
-│  │ Playwright Chromium  →  httpx  →  curl_cffi │ │
-│  │ →  gemini-webapi library save (last resort)│ │
-│  └────────────────────────────────────────────┘ │
-└────────────────────────────────────────────────┘
+┌─────────────────────────── FastAPI (uvicorn) ───────────────────────────┐
+│  /health  /ready  /admin/ui (Web Console & Playground)                  │
+│  /openai/v1/models   /openai/v1/chat/completions (SSE / Search / Canvas)│
+│  /openai/v1/images/{generations,edits}   /openai/v1/videos (Veo)        │
+│  /openai/v1/audio/music (Lyria)          /openai/v1/research            │
+│  /openai/v1/chats    /openai/v1/skills   /admin/{accounts,cookies,usage}│
+│                                                                         │
+│  ┌──────────────┐   ┌────────────────────────┐   ┌───────────────────┐  │
+│  │ Cookie       │ → │ Multi-Account Pool &   │ → │ gemini-webapi     │  │
+│  │ Sources      │   │ Circuit-Breaker Router │   │ (processSession + │  │
+│  └──────────────┘   └────────────────────────┘   │  BotGuard sidecar)│  │
+│                                                  └───────────────────┘  │
+│  ┌─────────────────────── Async JobStore & Media Pipeline ────────────┐ │
+│  │ Slow-turn server-side chat polling recovery + CDN download chain   │ │
+│  │ (curl_cffi / httpx / Playwright Chromium / library-save fallback)  │ │
+│  └────────────────────────────────────────────────────────────────────┘ │
+└─────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Pluggable cookie sources** (`gemini_webapi_proxy.cookies`) — add a new
-  one by subclassing `BaseCookieSource` and registering it.
-- **Pluggable image downloaders** (`gemini_webapi_proxy.downloaders`) —
-  each strategy is a small class; reorder the chain in `GOP_DOWNLOADER_CHAIN`.
-- **Pluggable Gemini client** (`gemini_webapi_proxy.client`) — current
-  implementation wraps `gemini-webapi`; future backends can implement
-  `BaseGeminiClient` without touching the rest of the code.
-- **Curated model registry** (`gemini_webapi_proxy.client.registry`) —
-  two chat entries (`gemini-3-flash`, `gemini-3-pro`) and two stable
-  image aliases (`gemini-2.5-flash-image`, `gemini-2.5-pro-image`).
-  The reverse-alias index is guarded so that asking for `gemini-3-pro`
-  can never route to an image alias by accident.
+- **Pluggable cookie sources** (`gemini_webapi_proxy.cookies`) — browser,
+  env, file, or hot-reloaded multi-account pool (`data/accounts.json`).
+- **Multi-account pool & failover** (`gemini_webapi_proxy.client.account_pool`) —
+  round-robin / priority routing with automatic circuit-breaker cooldown on
+  quota (`1053` / `429`), refusal, or auth failures.
+- **Async JobStore & recovery** (`gemini_webapi_proxy.services.jobs`) —
+  unified background task manager for Veo, Lyria, and Deep Research with
+  automatic server-side `read_chat` polling when `processSession` closes early.
+- **Dynamic model & virtual tool registry** (`gemini_webapi_proxy.client.registry`) —
+  discovers live Gemini 4 models (`gemini-auto`, `gemini-hydrogen`,
+  `gemini-neon`, `gemini-carbon`), keeps legacy aliases working, and exposes
+  virtual tool models (`gemini-veo`, `gemini-lyria`, `gemini-deep-research`,
+  `gemini-search`, `gemini-canvas`).
 
 See [docs/architecture.md](docs/architecture.md) for the deeper data flow
 (cookie bootstrap → registry sync → request → RPC → downloader chain →
@@ -289,11 +303,17 @@ b64 response).
 
 ## 🛣 Roadmap
 
-- [x] **Streaming chat completions** (SSE) — shipped in `v0.2.0`
-- [x] **Hot cookie reload (`POST /admin/cookies`)** — shipped in `v0.2.0`
-- [ ] **Pluggable Gemini backends** — official Gemini API, third-party proxies
+- [x] **Streaming chat completions (SSE) & `reasoning_content`** — shipped in `v0.2.0`
+- [x] **Hot cookie reload (`POST /admin/cookies`) & auto local proxy detection** — shipped in `v0.2.0`–`v0.2.1`
+- [x] **Multi-account cookie pool with circuit-breaker failover (`/admin/accounts`)** — shipped
+- [x] **Veo video generation (`/openai/v1/videos`, text/image-to-video, MP4/GIF, slow-turn recovery)** — shipped
+- [x] **Lyria music generation (`/openai/v1/audio/music`, MP3/MP4)** — shipped
+- [x] **Deep Research (`/openai/v1/research` + `gemini-deep-research`), Search & Canvas (`gemini-search`, `gemini-canvas`)** — shipped
+- [x] **Image edits (`/openai/v1/images/edits`), multimodal chat files, server-side Chats & Skills CRUD** — shipped
+- [x] **Built-in zero-CDN Web Admin Console & Playground (`/admin/ui`)** — shipped
+- [ ] **Persistent SQLite/Redis job store** — survive container restarts for in-flight long tasks
 - [ ] **Per-model rate limits** — token-bucket per model id
-- [ ] **Prometheus `/metrics` endpoint**
+- [ ] **Prometheus `/metrics` endpoint** — latency, error rate, and per-account quota gauges
 
 ## 🧪 Development
 

@@ -25,11 +25,19 @@ flowchart LR
   Pool --> Service
 ```
 
-The proxy is a **single FastAPI process** with a **singleton `GeminiClient`**
-per cookie source. There is no per-request connection setup; the first
-request triggers a one-time `gemini-webapi.init()` (bounded by
-`GOP_INIT_TIMEOUT`, default 120s), and every subsequent request reuses
-the same authenticated session.
+The proxy is a **single FastAPI process** backed by a **Multi-Account Cookie
+Pool (`AccountPool`)** and a unified **Async `JobStore`**. Each account slot
+lazily initializes and reuses its own authenticated `GeminiClient` session
+(bounded by `GOP_INIT_TIMEOUT`, default 120s), with automatic circuit-breaker
+cooldown and failover across accounts on quota (`1053`/`429`), refusal, or
+`UNAUTHENTICATED` errors.
+
+Long-running generative tasks — **Veo video** (`/openai/v1/videos`), **Lyria
+music** (`/openai/v1/audio/music`), and **Deep Research**
+(`/openai/v1/research`) — execute asynchronously via `JobStore`, persist media
+artifacts under `<GOP_DATA_DIR>/artifacts/`, and automatically fall back to
+server-side `read_chat` polling (`recover_async_generation`) when Gemini Web's
+`processSession` stream closes before generation completes.
 
 ## Boot sequence
 
