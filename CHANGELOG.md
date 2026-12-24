@@ -5,15 +5,25 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-24
 
 ### Added
+- **Multi-account cookie pool with circuit-breaker failover**: Added `AccountPool` (`GOP_ACCOUNTS_FILE`, `GOP_POOL_STRATEGY`, `GOP_ACCOUNT_COOLDOWN_*`) and `/admin/accounts` CRUD/probe/reset endpoints with automatic cooldown and failover across Google account slots.
+- **Veo video generation (`/openai/v1/videos`)**: Added async text-to-video and image-to-video generation (`POST /openai/v1/videos`, status polling, binary content download), MP4/GIF output, slow-turn server-side recovery, and quota (`1053`) failover across accounts.
+- **Lyria music generation (`/openai/v1/audio/music`, `/openai/v1/music/generations`)**: Added async music generation with MP3/MP4 download support.
+- **Deep Research & virtual tool models**: Added Deep Research lifecycle endpoints (`POST /openai/v1/research`, `POST /openai/v1/research/{id}/confirm`, status polling) and virtual models (`gemini-deep-research`, `gemini-search`, `gemini-canvas`, `gemini-veo`, `gemini-lyria`).
+- **Image edits, multimodal chat inputs, and Chats/Skills CRUD**: Extended `POST /openai/v1/images/generations` (`aspect_ratio`, GIF), added `POST /openai/v1/images/edits` (multipart & JSON), added multimodal file inputs and server-side `chat_id` continuation in chat completions, and exposed `/openai/v1/chats` and `/openai/v1/skills` management endpoints.
+- **Built-in zero-CDN Admin Console & Multimodal Playground (`/admin/ui`)**: Added a self-contained web UI for account pool management, cookie updates, and interactive testing across chat, image, video, music, and research endpoints.
 - **Automatic local proxy discovery (`GOP_HTTP_PROXY=auto`)**: Added `gemini_webapi_proxy.utils.proxy.detect_local_proxy()`, which checks the active OS system proxy first and then probes standard local proxy ports (`7890` Clash / Clash for Windows / ClashX, `7897` Clash Verge Rev, `7891`, `10809`, `10808`, `6152`), falling back cleanly to direct connection (`None`) when none are active. Manual URLs (e.g. `http://127.0.0.1:7890`) and explicit `none` / `direct` remain supported.
 - **Fast `curl_cffi` preview image downloader**: Upgraded `HttpxPreviewDownloader` (now first in the default `GOP_DOWNLOADER_CHAIN`) to fetch `lh3.googleusercontent.com/gg-dl` images with Chrome TLS fingerprinting and domain-scoped `.google.com` sanitized cookies, automatically falling back from direct CDN to `GOP_HTTP_PROXY` when direct CDN access is unreachable.
 
+### Changed
+- **Documentation & Acknowledgements**: Updated `README.md`, `README.zh.md`, `docs/api.md`, `docs/architecture.md`, `docs/configuration.md`, and `pyproject.toml` metadata for the full multimodal suite, and credited upstream [`HanaokaYuzu/Gemini-API`](https://github.com/HanaokaYuzu/Gemini-API) and PR #387 contributor [`luuquangvu/Gemini-API`](https://github.com/luuquangvu/Gemini-API).
+- **Standardized proxy defaults**: Replaced hardcoded `7897` defaults in `.env.example`, `docker-compose.yml`, `scripts/sync_runtime_env.py`, and docs with `auto` discovery and standard `7890` examples.
+
 ### Fixed
 - **Multi-account `auth_user` endpoint mismatch**: Added `apply_authuser_endpoints(authuser)` in `WebAPIClient` so non-zero Google account slots (`/u/1/`, `/u/5/`, etc.) route `Endpoint.INIT`, `BATCH_EXEC`, `USAGE_PAGE`, `GRAPHQL_USAGE`, and BotGuard through `/u/<authuser>/` instead of upstream `gemini_webapi`'s hardcoded `/app` (slot 0), preventing `W3Yyqf` signature mismatch and silent guest-model (`cf41b0e0dd7d53e5`) downgrades on `processSession`.
-- **Standardized proxy defaults**: Replaced hardcoded `7897` defaults in `.env.example`, `docker-compose.yml`, `scripts/sync_runtime_env.py`, and docs with `auto` discovery and standard `7890` examples.
+- **Upstream error mapping**: Improved `UNAUTHENTICATED` and invalid-model error mapping in route error handlers.
 
 ## [0.2.1] - 2026-12-18
 
